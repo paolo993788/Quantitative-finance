@@ -26,6 +26,7 @@ import pandas as pd
 from scipy import optimize
 
 from . import term_structure as ts
+from .curves import _svensson_zero_rates
 
 SCENARIOS = list(ts.bcbs_scenarios([1.0]))
 PREPAYMENT_MULTIPLIERS = {None: 1.0, "parallel up": 0.8, "parallel down": 1.2, "steepener": 0.8,
@@ -146,14 +147,26 @@ class BankBook:
     def historical_eve_changes(self, zero_rate, svensson_monthly: pd.DataFrame, months: int = 12, swaps=()) -> pd.Series:
         """EVE change when the base curve moves by each historical `months` change of the Svensson curve
         (base cash flows, EBA floor applied)."""
-        from .curves import SvenssonCurve
+        if months < 1:
+            raise ValueError("months must be a positive number of observations")
         t, a = self.cashflows(zero_rate, swaps)(None)
         base = np.asarray(zero_rate(t), dtype=float)
         pv0 = ts.present_value(t, a, base)
-        Z = np.array([SvenssonCurve.from_series(row).zero_rate(t) for _, row in svensson_monthly.iterrows()])
-        dz = Z[months:] - Z[:-months]
-        values = [ts.present_value(t, a, np.maximum(base + s, ts.eba_floor(t, base))) - pv0 for s in dz]
-        return pd.Series(values, index=svensson_monthly.index[months:], name="change in EVE")
+        dates = svensson_monthly.index[months:]
+        values = np.empty(len(dates), dtype=float)
+        if len(dates):
+            columns = ["BETA0", "BETA1", "BETA2", "BETA3", "TAU1", "TAU2"]
+            coefficients = svensson_monthly[columns].to_numpy(dtype=float).T
+            floor = ts.eba_floor(t, base)
+            # Bound the temporary rate matrices as the number of scenarios grows.
+            batch_size = max(1, 65_536 // t.size)
+            for start in range(0, len(dates), batch_size):
+                stop = min(start + batch_size, len(dates))
+                earlier = _svensson_zero_rates(t, *coefficients[:, start:stop, None])
+                later = _svensson_zero_rates(t, *coefficients[:, start + months:stop + months, None])
+                shocked = np.maximum(base + (later - earlier), floor)
+                values[start:stop] = np.sum(a * np.exp(-shocked * t), axis=1) - pv0
+        return pd.Series(values, index=dates, name="change in EVE")
 
 
 def minimax_hedge(book: BankBook, zero_rate, tenors=(2, 5, 10, 20), svensson_monthly: pd.DataFrame | None = None,

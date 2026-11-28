@@ -73,3 +73,39 @@ def test_historical_eve_changes_zero_for_a_constant_curve():
     frame = synthetic.svensson_parameters(pd.date_range("2020-01-31", periods=15, freq="ME"))
     out = book.historical_eve_changes(CURVE.zero_rate, frame, months=12)
     assert len(out) == 3 and np.allclose(out, 0.0)
+
+
+def test_historical_eve_batches_match_rowwise_shocks_with_swaps_and_floor():
+    book = bb.BankBook()
+    frame = synthetic.svensson_history("1995-01-01", "2025-12-31").resample("ME").last()
+    frame.loc[frame.index[20], "BETA0"] -= 10.0
+    months, swaps = 12, [(25.0, 10), (-12.0, 5)]
+    t, amounts = book.cashflows(CURVE.zero_rate, swaps)(None)
+    base = CURVE.zero_rate(t)
+    pv0 = ts.present_value(t, amounts, base)
+    floor = ts.eba_floor(t, base)
+    rates = np.array([SvenssonCurve.from_series(row).zero_rate(t) for _, row in frame.iterrows()])
+    shocked = base + (rates[months:] - rates[:-months])
+    assert np.any(shocked < floor)
+    expected = pd.Series(
+        [ts.present_value(t, amounts, np.maximum(rate, floor)) - pv0 for rate in shocked],
+        index=frame.index[months:], name="change in EVE",
+    )
+    actual = book.historical_eve_changes(CURVE.zero_rate, frame, months, swaps)
+    pd.testing.assert_series_equal(actual, expected, rtol=2e-13, atol=1e-11)
+
+
+@pytest.mark.parametrize("periods", [0, 3])
+def test_historical_eve_changes_returns_no_scenarios_without_enough_history(periods):
+    book = bb.BankBook()
+    frame = synthetic.svensson_parameters(pd.date_range("2020-01-31", periods=periods, freq="ME"))
+    actual = book.historical_eve_changes(CURVE.zero_rate, frame)
+    expected = pd.Series(index=frame.index[12:], name="change in EVE", dtype=float)
+    pd.testing.assert_series_equal(actual, expected)
+
+
+def test_historical_eve_changes_requires_a_positive_lag():
+    book = bb.BankBook()
+    frame = synthetic.svensson_parameters(pd.date_range("2020-01-31", periods=15, freq="ME"))
+    with pytest.raises(ValueError, match="months must be a positive number of observations"):
+        book.historical_eve_changes(CURVE.zero_rate, frame, months=0)

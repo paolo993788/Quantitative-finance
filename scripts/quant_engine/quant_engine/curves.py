@@ -13,6 +13,17 @@ from dataclasses import dataclass
 import numpy as np
 
 
+def _svensson_zero_rates(maturity, beta0, beta1, beta2, beta3, tau1, tau2):
+    """Evaluate the spot-rate formula with broadcastable times and coefficients."""
+    maturity = np.maximum(np.asarray(maturity, dtype=float), 1e-10)
+    x1, x2 = maturity / tau1, maturity / tau2
+    exp1, exp2 = np.exp(-x1), np.exp(-x2)
+    f1 = (1.0 - exp1) / x1
+    f2 = f1 - exp1
+    f3 = (1.0 - exp2) / x2 - exp2
+    return (beta0 + beta1 * f1 + beta2 * f2 + beta3 * f3) / 100.0
+
+
 @dataclass(frozen=True)
 class SvenssonCurve:
     beta0: float  # percent
@@ -29,12 +40,7 @@ class SvenssonCurve:
 
     def zero_rate(self, maturity):
         """Continuously compounded spot rate (decimal) for maturities in years."""
-        m = np.maximum(np.asarray(maturity, dtype=float), 1e-10)
-        x1, x2 = m / self.tau1, m / self.tau2
-        f1 = (1.0 - np.exp(-x1)) / x1
-        f2 = f1 - np.exp(-x1)
-        f3 = (1.0 - np.exp(-x2)) / x2 - np.exp(-x2)
-        return (self.beta0 + self.beta1 * f1 + self.beta2 * f2 + self.beta3 * f3) / 100.0
+        return _svensson_zero_rates(maturity, self.beta0, self.beta1, self.beta2, self.beta3, self.tau1, self.tau2)
 
     def forward_rate(self, maturity):
         """Instantaneous forward rate (decimal, continuous compounding)."""
