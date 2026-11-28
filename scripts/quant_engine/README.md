@@ -57,6 +57,42 @@ cmake --build build/cpp && ctest --test-dir build/cpp --output-on-failure
 
 The notebooks download official data by default. Set the environment variable `QUANT_ENGINE_DATA_MODE=synthetic` before starting Jupyter to run them offline on synthetic data.
 
+### European interest-rate options
+
+Use Bachelier for a normal volatility quote and shifted Black–76 for a shifted lognormal quote. Both pricers accept NumPy-broadcastable inputs and use a closed form. A call represents a payer swaption and a put a receiver swaption. Supply the discounted swap annuity times notional as `pv_factor` for a physically settled swaption, or the discount factor for a unit payoff paid at expiry. Obtain the forward and annuity from curves consistent with the contract's conventions.
+
+Rates and shifts are decimals. Under Bachelier, `0.0060` denotes 60 basis points of normal volatility per square root year. Under shifted Black, `0.25` denotes 25% annualised volatility. Expiry is a year fraction. The two volatility quote conventions require different values for the same premium.
+
+```python
+import numpy as np
+
+from quant_engine.forward_options import bachelier_price, shifted_black76_price
+from quant_engine.sabr import SabrParameters, fit_sabr, sabr_implied_volatility
+
+forward, expiry, shift = -0.004, 3.0, 0.025
+strikes = forward + np.linspace(-0.012, 0.018, 13)
+annuity = 4.7  # discounted annuity per unit notional
+
+# Synthetic quotes for a single expiry.
+quotes = sabr_implied_volatility(
+    forward, strikes, expiry, SabrParameters(0.034, 0.5, -0.32, 0.65), shift=shift
+)
+fit = fit_sabr(forward, strikes, expiry, quotes, beta=0.5, shift=shift)
+volatility = sabr_implied_volatility(forward, strikes, expiry, fit.parameters, shift=shift)
+payer_pv = shifted_black76_price(
+    forward, strikes, expiry, volatility, shift=shift, pv_factor=annuity
+)
+
+# Separate single-strike example using a normal volatility quote.
+normal_payer_pv = bachelier_price(forward, 0.0, expiry, 0.0060, pv_factor=annuity)
+```
+
+The shifted SABR fit holds beta and the shift fixed and estimates alpha, rho and nu by minimising errors in quoted volatility. At least four distinct strikes are required. The result includes the volatility RMSE and the number of optimiser evaluations. The Hagan expansion uses the analytic at-the-money limit and applies to the part of the smile where the asymptotic approximation is accurate. Check strike monotonicity and convexity on quoted and interpolated prices before using a fit. The module does not enforce static arbitrage across strikes or expiries, construct curves or handle cash-settled pricing conventions. The example uses synthetic inputs.
+
+The package follows the separation between market inputs and model evaluation illustrated by the public GS Quant pricing context. QuantLib regression values, numerical integration and payer–receiver parity provide independent checks of the published pricing methods. [GS Quant pricing context](https://github.com/goldmansachs/gs-quant/blob/master/gs_quant/markets/core.py) · [Hagan et al.](https://lesniewski.us/papers/published/ManagingSmileRisk.pdf) · [Black](https://doi.org/10.1016/0304-405X(76)90024-6) · [Bachelier](https://www.numdam.org/item/ASENS_1900_3_17__21_0/) · [QuantLib SABR fixtures](https://github.com/lballabio/QuantLib/blob/master/test-suite/interpolations.cpp#L1337-L1380) · [OpenGamma Strata swaption calibration](https://github.com/OpenGamma/Strata/blob/main/modules/pricer/src/main/java/com/opengamma/strata/pricer/swaption/SabrSwaptionCalibrator.java)
+
+Run `python scripts/quant_engine/bench_rates.py` from the repository root to time a 20,000-strike batch, a 13-quote calibration and a set of historical EVE shocks. The benchmark compares batch results with scalar calls on identical inputs. By default the curves are synthetic. Use `--official-eve` to use the ECB AAA curve history and set `QUANT_ENGINE_DATA_DIR` to the existing data cache for a reproducible run.
+
 ## Inputs
 
 | Name | Format | Description |
@@ -103,17 +139,21 @@ integrated with composite 16-point Gauss-Legendre panels until four consecutive 
 
 **IRRBB** (`quant_engine/term_structure.py`, `quant_engine/banking_book.py`): the six standardised scenarios of BCBS (2016) with euro shock sizes (parallel 200 bp, short 250 bp, long 100 bp), the post-shock floor of EBA/GL/2022/14 (-150 bp rising by 3 bp a year to 0% at 50 years, or the observed rate when lower), EVE as the present value of all interest-rate cash flows at continuously compounded zero rates, NII over one year with a constant balance sheet by the repricing-gap method, and the EBA supervisory outlier tests (EVE decline above 15% of Tier 1, NII decline above 5%). The stylised bank's behavioural assumptions are stated in the module: mortgage prepayment at a constant rate scaled by the BCBS scenario multipliers, non-maturity deposits split into an overnight part and a core part slotted evenly over a fixed horizon, quarterly repricing of floating items. Swaps are valued as a floating leg worth par at the next reset against a fixed bullet leg at the par rate. The hedge that maximises the worst EVE change over a scenario set (the six BCBS scenarios, optionally with every historical 12-month curve move) is a linear programme solved with HiGHS, with optional receive-fixed swaps, a gross-notional penalty and an NII constraint.
 
+Historical EVE shocks reuse the same base cash flows and rate floor for all scenarios. The Svensson curve and discounting are evaluated in bounded NumPy batches. The tests compare the result with a row-by-row calculation with active floors and both payer and receiver swaps.
+
 **Random numbers and parallelism** (`cpp/random.hpp`, `cpp/parallel.hpp`): xoshiro256** seeded through SplitMix64 and Box-Muller normals, instead of the implementation-defined `std::normal_distribution`, so a seed gives the same numbers with any compiler. Monte Carlo paths are simulated in blocks of 4,096 with one random stream per block and block sums are combined in a fixed order: results are identical for any number of threads. Every notebook fixes its seed (`SEED`) and reports standard errors.
 
 ## Verification
 
-Run `python -m pytest tests/quant_engine` from the repository root (83 tests, about one minute). The main checks and their tolerances:
+Run `python -m pytest tests/quant_engine` from the repository root. The main checks and their tolerances:
 
 | Check | Tolerance and justification |
 | --- | --- |
 | C++ Black-Scholes prices and Greeks vs NumPy/SciPy | relative $10^{-12}$ for prices, $10^{-10}$ for Greeks: same formulas, rounding only |
 | Greeks vs central finite differences | relative $10^{-6}$ ($10^{-4}$ for gamma): truncation error of the differences |
 | Implied volatility round trip | $10^{-9}$ in volatility |
+| Shifted SABR versus published QuantLib values | Absolute error at most $10^{-12}$ in Black volatility |
+| Shifted SABR calibration on noise-free synthetic quotes | Volatility RMSE below $10^{-10}$ |
 | Heston vs Fang and Oosterlee (2008) reference 5.785155450 | $2\times10^{-8}$: the published value has ten significant digits and was itself computed numerically |
 | Heston vs SciPy adaptive quadrature of an independent NumPy characteristic function | $10^{-9}$ |
 | Heston with vanishing vol of vol vs Black-Scholes with the integrated variance | $10^{-5}$ (error of order $\sigma^2$) |
