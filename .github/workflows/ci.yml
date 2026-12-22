@@ -85,7 +85,7 @@ jobs:
           -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DQE_SANITIZE=${{ matrix.sanitize }}
       - name: Build
         run: cmake --build build/cpp
-      - name: Unit tests
+      - name: Unit tests and benchmark smoke test
         run: ctest --test-dir build/cpp --output-on-failure
 
   notebooks:
