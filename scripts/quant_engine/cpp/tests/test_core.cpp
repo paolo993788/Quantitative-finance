@@ -653,6 +653,29 @@ void test_garch_rolling_forecast() {
     }
     CHECK(es_above_var);
     CHECK(ordered);
+    // A forecast recomputed step by step: variances from the likelihood recursion, full sort of the residuals.
+    const std::size_t window = 400, i = 27, fit = 1;
+    qe::GarchParams p;
+    p.mu = one.params[fit * 6];
+    p.omega = one.params[fit * 6 + 1];
+    p.alpha = one.params[fit * 6 + 2];
+    p.gamma = one.params[fit * 6 + 3];
+    p.beta = one.params[fit * 6 + 4];
+    p.nu = one.params[fit * 6 + 5];
+    std::vector<double> s2(window + 1), z(window);
+    qe::garch_nll(r.data() + i, window, p, spec, s2.data());
+    for (std::size_t t = 0; t < window; ++t) z[t] = (r[i + t] - p.mu) / std::sqrt(s2[t]);
+    std::sort(z.begin(), z.end());
+    CHECK_CLOSE(one.sigma[i], std::sqrt(s2[window]), 1e-13);
+    for (std::size_t a = 0; a < alphas.size(); ++a) {
+        const double h = (window - 1) * alphas[a], lo = std::floor(h);
+        const std::size_t k = static_cast<std::size_t>(lo);
+        const double q = z[k] + (h - lo) * (z[k + 1] - z[k]);
+        double tail = 0.0;
+        for (std::size_t t = 0; t <= k; ++t) tail += z[t] / static_cast<double>(k + 1);
+        CHECK_CLOSE(one.fhs_var[i * 2 + a], -(p.mu + one.sigma[i] * q), 1e-12);
+        CHECK_CLOSE(one.fhs_es[i * 2 + a], -(p.mu + one.sigma[i] * tail), 1e-12);
+    }
     CHECK(throws_invalid_argument([&] { qe::garch_rolling_forecast(r, 40, 20, spec, alphas); }));
     CHECK(throws_invalid_argument([&] { qe::garch_rolling_forecast(r, 400, 20, spec, {1.5}); }));
     CHECK(throws_invalid_argument([&] { qe::garch_rolling_forecast(r, 460, 20, spec, alphas); }));
