@@ -79,6 +79,18 @@ def test_numpy_reference_agrees_with_cpp_monte_carlo():
     assert np.all(np.abs(cpp["call"] - py["call"]) < 4 * se)
 
 
+def test_price_gradient_matches_the_scipy_reference():
+    x = np.array(FO.as_tuple())
+    strikes = np.array([85.0, 100.0, 130.0])
+    prices, gradient = heston.price_gradient(100.0, strikes, 0.8, 0.02, 0.01, FO)
+    np.testing.assert_allclose(prices, heston.price(100.0, strikes, 0.8, 0.02, 0.01, FO), rtol=1e-13)
+    for i, e in enumerate(1e-4 * np.eye(5)):
+        for j, K in enumerate(strikes):
+            up, down = (heston.call_price_reference(100.0, K, 0.8, 0.02, 0.01, heston.HestonParams(*(x + s * e))) for s in (1, -1))
+            # Central differences with step 1e-4: relative truncation error of order 1e-6.
+            assert gradient[j, i] == pytest.approx((up - down) / 2e-4, rel=1e-5, abs=1e-5)
+
+
 def test_calibration_recovers_parameters():
     true = heston.HestonParams(0.03, 1.8, 0.045, 0.55, -0.65)
     strikes = np.tile(np.linspace(80, 120, 9), 3)
@@ -89,3 +101,4 @@ def test_calibration_recovers_parameters():
                            heston.HestonParams(0.05, 1.0, 0.06, 0.4, -0.3))
     assert fit.rmse_vol < 1e-6
     np.testing.assert_allclose(fit.params.as_tuple(), true.as_tuple(), rtol=1e-3, atol=1e-4)
+    assert fit.n_evaluations < 40   # each evaluation returns prices and Jacobian

@@ -135,11 +135,12 @@ def _numerical_std_errors(returns, params: dict, model: str, dist: str) -> dict:
     return dict(zip(names, se))
 
 
-def fit(returns, model="gjr", dist="t", std_errors=True) -> GarchResult:
-    """Maximum-likelihood fit with the C++ Nelder-Mead estimator."""
+def fit(returns, model="gjr", dist="t", std_errors=True, method="bfgs") -> GarchResult:
+    """Maximum-likelihood fit in C++: BFGS with the exact gradient from several starting points, or Nelder-Mead
+    (`method="nelder-mead"`), which is slower and can stop at a local optimum."""
     core = require_cpp()
     r = np.asarray(returns, dtype=float)
-    res = core.garch_fit(r, model, dist)
+    res = core.garch_fit(r, model, dist, method)
     params = {n: res[n] for n in PARAM_NAMES}
     se = _numerical_std_errors(r, params, model, dist) if std_errors else {}
     return GarchResult(model, dist, params, se, -res["nll"], len(r), bool(res["converged"]))

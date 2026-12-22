@@ -7,6 +7,8 @@
 //   (Hull; Longstaff and Schwartz, 2001; Fang and Oosterlee, 2008);
 // * exact identities (put-call parity, Greeks as derivatives of the price, martingale property of the
 //   characteristic function, cost accounting of the hedging simulation, the Kalman filter in matrix form);
+// * exact gradients (GARCH, Heston, Nelson-Siegel state space) against finite differences, and two independent
+//   algorithms for the same problem (policy iteration and PSOR, BFGS and Nelder-Mead);
 // * limiting cases (small vol of vol, Student-t with many degrees of freedom, constant variance);
 // * results that must not depend on the number of threads;
 // * argument validation.
@@ -76,6 +78,17 @@ double sd_of(const std::vector<double>& x) {
     double s = 0.0;
     for (double v : x) s += (v - m) * (v - m);
     return std::sqrt(s / static_cast<double>(x.size() - 1));
+}
+
+// Five-point difference quotient of f at x in coordinate i, exact for polynomials of degree four.
+template <class Fn>
+double derivative(Fn&& f, std::vector<double> x, std::size_t i, double step) {
+    const double x0 = x[i];
+    const auto at = [&](double shift) {
+        x[i] = x0 + shift * step;
+        return f(x);
+    };
+    return (8.0 * (at(1.0) - at(-1.0)) - (at(2.0) - at(-2.0))) / (12.0 * step);
 }
 
 // ------------------------------------------------------------------------------------------------ random numbers
@@ -256,8 +269,15 @@ void test_tridiagonal_solver() {
     std::vector<double> rhs(x.size());
     for (std::size_t i = 0; i < x.size(); ++i)
         rhs[i] = 4.0 * x[i] - (i > 0 ? x[i - 1] : 0.0) - (i + 1 < x.size() ? x[i + 1] : 0.0);
-    qe::solve_tridiagonal(-1.0, 4.0, -1.0, rhs);
+    // One factorisation solves the full system and every leading block of it.
+    const qe::ConstantTridiagonal matrix(-1.0, 4.0, -1.0, x.size());
+    std::vector<double> block = {4.0 * 2.0 - 7.0, 4.0 * 7.0 - 2.0, 99.0};  // solution (2, 7); the last entry is unused
+    matrix.solve(rhs.data(), rhs.size());
+    matrix.solve(block.data(), 2);
     for (std::size_t i = 0; i < x.size(); ++i) CHECK_CLOSE(rhs[i], x[i], 1e-14);
+    CHECK_CLOSE(block[0], 2.0, 1e-14);
+    CHECK_CLOSE(block[1], 7.0, 1e-14);
+    CHECK(block[2] == 99.0);
 }
 
 void test_finite_difference_european() {
@@ -328,6 +348,29 @@ void test_finite_difference_american() {
     CHECK_CLOSE(am_call.price, eu_call.price, 1e-6);
 }
 
+void test_american_solvers() {
+    // Policy iteration and PSOR solve the same complementarity problem at every step. With negative rates and a carry
+    // that makes both early and late exercise unattractive the exercise region of a call is an interval with two
+    // boundaries (Battauz, De Donno and Sbuelz, 2015), which rules out methods that assume a single one.
+    struct Case {
+        double S, K, T, r, q, sigma;
+        bool is_call;
+    };
+    for (const Case& c : {Case{100, 100, 1.0, 0.05, 0.02, 0.3, false}, Case{100, 90, 2.0, 0.02, 0.06, 0.2, true},
+                          Case{100, 100, 1.0, -0.01, 0.0, 0.2, true}, Case{100, 100, 5.0, -0.02, -0.05, 0.1, false}}) {
+        const auto price = [&](qe::AmericanSolver solver) {
+            return qe::bs_finite_difference(c.S, c.K, c.T, c.r, c.q, c.sigma, c.is_call, true, 200, 200, 5.0, 2, solver);
+        };
+        const qe::FdResult policy = price(qe::AmericanSolver::PolicyIteration), psor = price(qe::AmericanSolver::Psor);
+        double gap = 0.0;
+        for (std::size_t j = 0; j < policy.values.size(); ++j)
+            gap = std::max(gap, std::abs(policy.values[j] - psor.values[j]));
+        CHECK(gap < 1e-8 * c.K);  // PSOR stops when a sweep changes no value by more than 1e-12 K
+        CHECK(policy.price >= qe::bs_price(c.S, c.K, c.T, c.r, c.q, c.sigma, c.is_call) - 1e-3);
+        CHECK(policy.iterations < psor.iterations);
+    }
+}
+
 // ------------------------------------------------------------------------------------------------ Heston
 
 const qe::HestonParams kFangOosterlee{0.0175, 1.5768, 0.0398, 0.5751, -0.5711};
@@ -383,8 +426,36 @@ void test_heston_prices() {
         CHECK(call <= 100 * std::exp(-0.01 * 0.7));
         CHECK(put >= -1e-10);
     }
+    // Arbitrary-precision integration on two contours (mpmath, 25 digits, S = 100, r = q = 0), with very slowly decaying
+    // transforms in the second and third case.
+    CHECK_CLOSE(qe::heston_price(100, 100, 1.0, 0.0, 0.0, kFangOosterlee, true), 5.785155434376189, 1e-12);
+    CHECK_CLOSE(qe::heston_price(100, 61.8, 9.847, 0.0, 0.0, {0.0023, 0.051, 0.0943, 1.828, 0.63}, true),
+                38.99597623843077, 1e-12);
+    CHECK_CLOSE(qe::heston_price(100, 63.5, 3.885, 0.0, 0.0, {0.0061, 0.362, 0.1498, 2.475, 0.49}, true),
+                38.49776726720816, 1e-12);
+    CHECK_CLOSE(qe::heston_price(100, 90, 0.05, 0.0, 0.0, {0.04, 2.0, 0.05, 0.6, -0.7}, true), 10.05527997262354, 1e-12);
     CHECK(throws_invalid_argument([] { qe::heston_price(100, 100, 1, 0, 0, {0.04, 1.0, 0.04, 0.0, 0.0}, true); }));
     CHECK(throws_invalid_argument([] { qe::heston_price(100, 100, 1, 0, 0, {0.04, 1.0, 0.04, 0.3, 1.5}, true); }));
+}
+
+void test_heston_surface_and_gradient() {
+    // A surface with two maturities in mixed order: options of the same maturity share the integration, and each price
+    // equals that of the option priced alone. The derivatives match difference quotients of the price.
+    const std::vector<double> K = {80, 100, 95, 125, 110}, T = {0.25, 2.0, 0.25, 2.0, 0.25}, r = {0.01, 0.03, 0.01, 0.03, 0.01};
+    const std::vector<double> x = {0.05, 1.4, 0.06, 0.7, -0.6};
+    const auto params = [](const std::vector<double>& v) { return qe::HestonParams{v.at(0), v.at(1), v.at(2), v.at(3), v.at(4)}; };
+    for (bool is_call : {true, false}) {
+        const qe::HestonPrices surface = qe::heston_prices(100, K, T, r, 0.02, params(x), is_call, true);
+        for (std::size_t j = 0; j < K.size(); ++j) {
+            CHECK_CLOSE(surface.price[j], qe::heston_price(100, K[j], T[j], r[j], 0.02, params(x), is_call), 1e-12);
+            const auto price = [&](const std::vector<double>& v) {
+                return qe::heston_price(100, K[j], T[j], r[j], 0.02, params(v), is_call);
+            };
+            for (std::size_t i = 0; i < 5; ++i)
+                CHECK_CLOSE(surface.gradient[j * 5 + i], derivative(price, x, i, 1e-3 * std::max(std::abs(x[i]), 0.1)), 1e-7);
+        }
+    }
+    CHECK(throws_invalid_argument([&] { qe::heston_prices(100, K, {1.0}, r, 0.0, params(x), true); }));
 }
 
 void test_heston_monte_carlo() {
@@ -410,12 +481,39 @@ void test_heston_monte_carlo() {
 
 // ------------------------------------------------------------------------------------------------ GARCH
 
-void test_log_gamma_and_nelder_mead() {
+void test_special_functions() {
     for (double x : {0.3, 1.0, 2.5, 7.2, 20.0, 150.5}) CHECK_CLOSE(qe::log_gamma(x), std::lgamma(x), 1e-12);
+    // Digamma at 1 is minus the Euler-Mascheroni constant; recurrence psi(x + 1) = psi(x) + 1 / x.
+    CHECK_CLOSE(qe::digamma(1.0), -0.57721566490153286061, 1e-14);
+    CHECK_CLOSE(qe::digamma(0.5), -0.57721566490153286061 - 2.0 * std::log(2.0), 1e-14);
+    for (double x : {0.7, 3.3, 14.9, 40.0}) CHECK_CLOSE(qe::digamma(x + 1.0), qe::digamma(x) + 1.0 / x, 1e-13);
+}
+
+void test_minimisers() {
     // Rosenbrock function from the classical starting point (-1.2, 1).
-    auto rosenbrock = [](const std::vector<double>& x) {
+    const auto rosenbrock = [](const std::vector<double>& x) {
         return 100.0 * (x[1] - x[0] * x[0]) * (x[1] - x[0] * x[0]) + (1.0 - x[0]) * (1.0 - x[0]);
     };
+    const qe::BfgsResult quasi_newton = qe::bfgs(
+        [&](const std::vector<double>& x, std::vector<double>& g) {
+            g[0] = -400.0 * x[0] * (x[1] - x[0] * x[0]) - 2.0 * (1.0 - x[0]);
+            g[1] = 200.0 * (x[1] - x[0] * x[0]);
+            return rosenbrock(x);
+        },
+        {-1.2, 1.0});
+    CHECK(quasi_newton.converged);
+    CHECK(quasi_newton.evaluations < 100);
+    CHECK_CLOSE(quasi_newton.x[0], 1.0, 1e-6);
+    CHECK_CLOSE(quasi_newton.x[1], 1.0, 1e-6);
+    // Points outside the domain return +infinity and are rejected by the line search: minimum of x - ln(x) at 1.
+    const qe::BfgsResult barrier = qe::bfgs(
+        [](const std::vector<double>& x, std::vector<double>& g) {
+            g[0] = 1.0 - 1.0 / x[0];
+            return x[0] > 0.0 ? x[0] - std::log(x[0]) : std::numeric_limits<double>::infinity();
+        },
+        {30.0});
+    CHECK(barrier.converged);
+    CHECK_CLOSE(barrier.x[0], 1.0, 1e-6);
     const qe::NelderMeadResult res = qe::nelder_mead(rosenbrock, {-1.2, 1.0}, {0.5, 0.5}, 1e-14, 1e-10, 10000);
     CHECK(res.converged);
     CHECK_CLOSE(res.x[0], 1.0, 1e-5);
@@ -477,6 +575,29 @@ void test_garch_likelihood() {
     CHECK_CLOSE(back.nu, p.nu, 1e-12);
 }
 
+void test_garch_gradient() {
+    std::vector<double> r(400);
+    qe::Xoshiro256 rng(12);
+    for (auto& v : r) v = 0.9 * rng.normal() - 0.02;
+    qe::GarchWorkspace workspace;
+    for (bool gjr : {true, false})
+        for (bool student_t : {true, false}) {
+            const qe::GarchSpec spec{gjr, student_t};
+            const std::vector<double> x = {0.03, 0.05, 0.06, gjr ? -0.03 : 0.0, 0.88, 6.0};
+            const auto nll = [&](const std::vector<double>& v) {
+                return qe::garch_nll(r.data(), r.size(), {v[0], v[1], v[2], v[3], v[4], v[5]}, spec);
+            };
+            double gradient[6];
+            const double value = qe::garch_nll_gradient(r.data(), r.size(), {x[0], x[1], x[2], x[3], x[4], x[5]}, spec, gradient,
+                                                        workspace);
+            CHECK_CLOSE(value, nll(x), 1e-10);
+            for (std::size_t i = 0; i < 6; ++i) {
+                if ((i == 3 && !gjr) || (i == 5 && !student_t)) continue;  // not parameters of this specification
+                CHECK_CLOSE(gradient[i], derivative(nll, x, i, 1e-4), 1e-6 * (1.0 + std::abs(gradient[i])));
+            }
+        }
+}
+
 void test_garch_simulation_and_fit() {
     qe::GarchParams truth;
     truth.mu = 0.02;
@@ -497,6 +618,12 @@ void test_garch_simulation_and_fit() {
     CHECK_CLOSE(fit.params.beta, truth.beta, 0.05);
     CHECK_CLOSE(fit.params.gamma, truth.gamma, 0.05);  // leverage: larger response to negative shocks
     CHECK_CLOSE(fit.params.nu, truth.nu, 3.0);
+    // Nelder-Mead reaches the same maximum on this well-behaved sample, with many more evaluations.
+    const qe::GarchFit simplex = qe::garch_fit_nelder_mead(r.data(), r.size(), spec);
+    CHECK(fit.converged && simplex.converged);
+    CHECK_CLOSE(fit.nll, simplex.nll, 1e-6);
+    CHECK_CLOSE(fit.params.beta, simplex.params.beta, 1e-4);
+    CHECK(3 * fit.evaluations < simplex.evaluations);
     qe::GarchParams explosive = truth;
     explosive.beta = 0.99;
     CHECK(throws_invalid_argument([&] { qe::garch_simulate(explosive, spec, 10, 1); }));
@@ -545,6 +672,29 @@ qe::HedgeContract atm_call() {
     c.n_steps = 125;
     c.rebalance_every = 1;
     return c;
+}
+
+void test_hedge_dates() {
+    // The deltas precomputed per date equal the Black-Scholes delta at every date and spot, maturity included.
+    for (bool is_call : {true, false}) {
+        qe::HedgeContract c = atm_call();
+        c.is_call = is_call;
+        c.K = 104.0;
+        c.rebalance_every = 40;  // dates 0, 40, 80, 120 and 125
+        const std::vector<qe::HedgeDate> dates = qe::hedge_dates(c);
+        CHECK(dates.size() == 5);
+        int step = 0;
+        for (const qe::HedgeDate& date : dates) {
+            step += date.steps;
+            const double t = c.T * step / c.n_steps;
+            for (double spot : {80.0, 103.9, 104.1, 130.0})
+                CHECK_CLOSE(date.delta(std::log(spot / c.S0)),
+                            qe::bs_delta(spot, c.K, step == c.n_steps ? 0.0 : c.T - t, c.r_dom, c.r_for, c.sigma_hedge, is_call),
+                            1e-13);
+            CHECK_CLOSE(date.discount, std::exp(-c.r_dom * t), 1e-15);
+        }
+        CHECK(step == c.n_steps);
+    }
 }
 
 void test_hedging_pnl() {
@@ -769,6 +919,40 @@ void test_nelson_siegel_filter() {
     std::vector<double> zero_h = h;
     zero_h[2] = 0.0;
     CHECK(throws_invalid_argument([&] { qe::dns_kalman_filter(Y, T, n, maturities, lam, mu, A, Q, zero_h, P0, false); }));
+
+    // The score from the smoothed factors equals the derivatives of the likelihood in all the parameters: lambda, mu, A,
+    // Q and P0 (moved symmetrically, hence twice the off-diagonal terms of the gradient) and ln h.
+    const qe::DnsScore score = qe::dns_score(Y, T, n, maturities, lam, mu, A, Q, h, P0);
+    CHECK(score.loglik == fast.loglik);
+    const auto check = [](double exact, double numeric) { CHECK_CLOSE(exact, numeric, 1e-6 * (1.0 + std::abs(exact))); };
+    check(score.lam, derivative([&](const std::vector<double>& x) {
+              return qe::dns_kalman_filter(Y, T, n, maturities, x[0], mu, A, Q, h, P0, false).loglik; }, {lam}, 0, 1e-4));
+    for (std::size_t i = 0; i < 3; ++i)
+        check(score.mu[i], derivative([&](const std::vector<double>& x) {
+                  return qe::dns_kalman_filter(Y, T, n, maturities, lam, x, A, Q, h, P0, false).loglik; }, mu, i, 1e-3));
+    for (std::size_t i = 0; i < 9; ++i)
+        check(score.A[i], derivative([&](const std::vector<double>& x) {
+                  return qe::dns_kalman_filter(Y, T, n, maturities, lam, mu, x, Q, h, P0, false).loglik; }, A, i, 1e-4));
+    for (std::size_t i = 0; i < 3; ++i)
+        for (std::size_t j = 0; j <= i; ++j) {
+            const auto moved = [&](std::vector<double> matrix, double value) {
+                matrix[i * 3 + j] = matrix[j * 3 + i] = value;
+                return matrix;
+            };
+            const double weight = i == j ? 1.0 : 2.0;
+            check(weight * score.Q[i * 3 + j], derivative([&](const std::vector<double>& x) {
+                      return qe::dns_kalman_filter(Y, T, n, maturities, lam, mu, A, moved(Q, x[0]), h, P0, false).loglik; },
+                      {Q[i * 3 + j]}, 0, 1e-4));
+            check(weight * score.P0[i * 3 + j], derivative([&](const std::vector<double>& x) {
+                      return qe::dns_kalman_filter(Y, T, n, maturities, lam, mu, A, Q, h, moved(P0, x[0]), false).loglik; },
+                      {P0[i * 3 + j]}, 0, 1e-3));
+        }
+    for (std::size_t i = 0; i < n; ++i)
+        check(score.log_h[i], derivative([&](const std::vector<double>& x) {
+                  std::vector<double> sd = h;
+                  sd[i] = std::exp(x[0]);
+                  return qe::dns_kalman_filter(Y, T, n, maturities, lam, mu, A, Q, sd, P0, false).loglik; },
+                  {std::log(h[i])}, 0, 1e-3));
 }
 
 }  // namespace
@@ -785,14 +969,19 @@ int main() {
     test_tridiagonal_solver();
     test_finite_difference_european();
     test_finite_difference_american();
+    test_american_solvers();
     test_gauss_legendre();
     test_heston_characteristic_function();
     test_heston_prices();
+    test_heston_surface_and_gradient();
     test_heston_monte_carlo();
-    test_log_gamma_and_nelder_mead();
+    test_special_functions();
+    test_minimisers();
     test_garch_likelihood();
+    test_garch_gradient();
     test_garch_simulation_and_fit();
     test_garch_rolling_forecast();
+    test_hedge_dates();
     test_hedging_pnl();
     test_hedging_dynamics_and_threads();
     test_nelson_siegel_filter();

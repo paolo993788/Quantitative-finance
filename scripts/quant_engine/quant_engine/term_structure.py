@@ -18,7 +18,7 @@ years; the Nelson-Siegel decay lambda is per year.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -27,6 +27,7 @@ from scipy import optimize, stats
 from .curves import SvenssonCurve
 
 DIEBOLD_LI_LAMBDA = 0.0609 * 12   # per year: curvature loading peaks at 30 months (Diebold and Li, 2006)
+MIN_H = 1e-4   # percent: lowest measurement standard deviation in the estimation, 0.01 basis points
 
 
 # --------------------------------------------------------------------------- data
@@ -140,9 +141,13 @@ class DNSModel:
         return cls(lam, mu, A, C @ C.T, h, np.asarray(maturities, dtype=float), common_h=common)
 
 
+def _is_stationary(A: np.ndarray) -> bool:
+    return bool(np.all(np.abs(np.linalg.eigvals(A)) < 0.999))
+
+
 def _initial_state_covariance(A: np.ndarray, Q: np.ndarray) -> np.ndarray:
     """Unconditional covariance of the factors when their dynamics are stationary, otherwise a diffuse prior."""
-    if np.all(np.abs(np.linalg.eigvals(A)) < 0.999):
+    if _is_stationary(A):
         P = np.linalg.solve(np.eye(9) - np.kron(A, A), Q.ravel()).reshape(3, 3)
         return 0.5 * (P + P.T)
     return np.eye(3) * 1e4
@@ -198,93 +203,116 @@ def kalman_filter(model: DNSModel, yields, engine: str = "cpp", keep_states: boo
     return {"loglik": float(loglik), "filtered": filtered, "predicted": predicted}
 
 
+def loglik_gradient(model: DNSModel, yields) -> tuple[float, np.ndarray]:
+    """Log-likelihood of the DNS model and its gradient with respect to the packed parameters (`DNSModel.pack`).
+
+    The C++ engine returns the exact score of the state-space parameters (Fisher's identity with the smoothed factors,
+    Koopman and Shephard, 1992). The chain rule adds the initial covariance P0 = A P0 A' + Q, through the adjoint
+    equation W = A' W A + dl/dP0, and the packing (logarithms and the Cholesky factor of Q).
+    """
+    from . import _core
+    Y = np.asarray(yields, dtype=float)
+    A, P0 = model.A, _initial_state_covariance(model.A, model.Q)
+    score = _core.dns_score(Y, model.maturities, model.lam, model.mu, A, model.Q, model.h, P0)
+    if not np.isfinite(score["loglik"]):
+        return -np.inf, np.zeros(19 + (1 if model.common_h else model.h.size))
+    W = np.zeros((3, 3))
+    if _is_stationary(A):
+        W = np.linalg.solve(np.eye(9) - np.kron(A, A).T, score["P0"].ravel()).reshape(3, 3)
+    C = np.linalg.cholesky(model.Q)
+    d_chol = 2.0 * (score["Q"] + W) @ C
+    d_chol[np.diag_indices(3)] *= np.diag(C)
+    d_log_h = [score["log_h"].sum()] if model.common_h else score["log_h"]
+    return float(score["loglik"]), np.concatenate([[model.lam * score["lam"]], score["mu"],
+                                                   (score["A"] + 2.0 * W @ A @ P0).ravel(), d_chol[np.tril_indices(3)],
+                                                   d_log_h])
+
+
+def _hessian(gradient, theta, step: float = 1e-5) -> np.ndarray:
+    """Hessian from central differences of an exact gradient, symmetrised."""
+    H = np.array([(gradient(theta + e) - gradient(theta - e)) / (2 * step) for e in step * np.eye(theta.size)])
+    return 0.5 * (H + H.T)
+
+
+def _maximise_likelihood(start: DNSModel, Y: np.ndarray, max_rounds: int, tol: float, grad_tol: float) -> DNSModel:
+    """Local maximum of the likelihood from one starting point: restarted BFGS, then Newton steps."""
+
+    def packed(z):   # smooth floor on the measurement errors: h^2 = MIN_H^2 + exp(2 z)
+        return np.concatenate([z[:19], 0.5 * np.log(MIN_H ** 2 + np.exp(2 * np.minimum(z[19:], 50.0)))])
+
+    def objective(z):   # negative log-likelihood and its gradient
+        theta = packed(z)
+        model = DNSModel.unpack(theta, start.maturities)
+        if (not np.all(np.isfinite(model.A)) or np.max(np.abs(np.linalg.eigvals(model.A))) >= 1.0
+                or not 0.02 < model.lam < 5.0):
+            return 1e12, np.zeros(z.size)
+        loglik, gradient = loglik_gradient(model, Y)
+        gradient[19:] *= np.exp(2 * (z[19:] - theta[19:]))
+        return (-loglik, -gradient) if np.isfinite(loglik) else (1e12, np.zeros(z.size))
+
+    z = start.pack()
+    best = objective(z)[0]
+    for _ in range(max_rounds):
+        res = optimize.minimize(objective, z, jac=True, method="BFGS", options={"gtol": 1e-6, "maxiter": 5000})
+        improvement = best - res.fun
+        if res.fun <= best:
+            z, best = res.x, res.fun
+        if improvement < tol:
+            break
+    gradient = objective(z)[1]
+    for _ in range(max_rounds):
+        if np.max(np.abs(gradient)) < 1e-3 * grad_tol:
+            break
+        H = _hessian(lambda x: objective(x)[1], z)
+        try:
+            np.linalg.cholesky(H)
+        except np.linalg.LinAlgError:
+            break   # not a proper interior optimum (for example a degenerate fit with free variances)
+        direction = -np.linalg.solve(H, gradient)
+        for t in 0.5 ** np.arange(12):
+            value, trial = objective(z + t * direction)
+            # Rounding errors of the likelihood hide the last improvements: there the gradient decides.
+            if value <= best + 1e-10 * (1.0 + abs(best)) and np.max(np.abs(trial)) < np.max(np.abs(gradient)):
+                z, best, gradient = z + t * direction, value, trial
+                break
+        else:
+            break
+    model = DNSModel.unpack(packed(z), start.maturities)
+    model.loglik, gradient = loglik_gradient(model, Y)
+    model.converged = bool(np.max(np.abs(gradient)) < grad_tol)
+    return model
+
+
 def fit_dns_kalman(yields: pd.DataFrame, lam0: float = DIEBOLD_LI_LAMBDA, common_h: bool = False,
                    max_rounds: int = 10, tol: float = 1e-6, grad_tol: float = 1e-2) -> DNSModel:
     """Maximum-likelihood estimation of the state-space DNS model, started from the two-step estimates.
 
-    BFGS is restarted from its own solution until the log-likelihood improves by less than `tol`, first with its
-    default forward-difference gradients and then with central differences (step 1e-5); a restart is kept only if
-    it improves the likelihood. Newton steps with the numerical Hessian (step 1e-4, as for the standard errors)
-    and a halving line search then finish the polish while the Hessian is positive definite. `converged` reports
-    whether the largest central-difference gradient component is below `grad_tol`.
+    BFGS with the exact gradient (`loglik_gradient`) is restarted from its own solution until the log-likelihood
+    improves by less than `tol`. Newton steps with a halving line search then finish the polish while the Hessian is
+    positive definite: near the optimum BFGS stalls once the changes of the likelihood are at rounding level, whereas
+    Newton steps only use the gradient. `converged` reports whether the largest component of the gradient with respect
+    to the packed parameters is below `grad_tol`.
 
-    The polish matters for that diagnostic. Forward differences (step about 1.5e-8) carry rounding noise of order
-    1e-2 in the gradient, as large as `grad_tol`, and near the optimum BFGS stalls once the likelihood changes
-    are at rounding level, where it stops depends on the last digits of the inputs (different BLAS kernels were
-    enough to flip the flag). Newton steps converge quadratically at an interior optimum and bring the gradient
-    to rounding level. Forward differences are kept for the first rounds because central differences that
-    straddle the excluded region stall the line search.
-
-    Non-stationary factor dynamics, decays outside (0.02, 5) per year and measurement standard deviations below
-    0.01 bp are excluded. With `common_h` one measurement variance is shared by all maturities, which rules out
-    the degenerate optimum where some maturities are observed without error.
+    Non-stationary factor dynamics and decays outside (0.02, 5) per year are excluded, and the measurement standard
+    deviations stay above `MIN_H`. With `common_h` one measurement variance is shared by all maturities, which rules
+    out the degenerate optima where some maturities are observed without error. Those optima are many, one for each
+    choice of the maturities: with free variances the estimation therefore also starts from the optimum of the
+    common-variance model, with equal variances and with those of its fitting errors, and the best optimum is kept.
     """
     maturities = yields.columns.to_numpy(dtype=float)
     Y = yields.to_numpy(dtype=float)
     factors = fit_ns_cross_section(yields, lam0)
     var = fit_var1(factors.to_numpy())
-    resid = Y - factors.to_numpy() @ ns_loadings(maturities, lam0).T
-    h0 = np.maximum(np.nanstd(resid, axis=0), 1e-3)
-    start = DNSModel(lam0, factors.mean().to_numpy(), var["A"], var["Sigma"] + 1e-8 * np.eye(3),
-                     np.full(maturities.size, float(np.sqrt(np.mean(h0 ** 2)))) if common_h else h0, maturities,
-                     common_h=common_h)
-
-    def objective(theta):
-        model = DNSModel.unpack(theta, maturities)
-        if (not np.all(np.isfinite(model.A)) or np.max(np.abs(np.linalg.eigvals(model.A))) >= 1.0
-                or not 0.02 < model.lam < 5.0 or np.min(model.h) < 1e-4):
-            return 1e12
-        ll = kalman_filter(model, Y, keep_states=False)["loglik"]
-        return -ll if np.isfinite(ll) else 1e12
-
-    def gradient(theta, step=1e-5):
-        return np.array([(objective(theta + e) - objective(theta - e)) / (2 * step)
-                         for e in step * np.eye(theta.size)])
-
-    theta = start.pack()
-    best = objective(theta)
-    for jac in (None, gradient):   # forward differences (SciPy's default), then the central-difference polish
-        for _ in range(max_rounds):
-            res = optimize.minimize(objective, theta, jac=jac, method="BFGS", options={"gtol": 1e-6, "maxiter": 5000})
-            improvement = best - res.fun
-            if res.fun <= best:
-                theta, best = res.x, res.fun
-            if improvement < tol:
-                break
-    for _ in range(max_rounds):
-        grad = gradient(theta)
-        if np.max(np.abs(grad)) < 0.1 * grad_tol:
-            break
-        H = _hessian(objective, theta, 1e-4)
-        try:
-            np.linalg.cholesky(H)
-        except np.linalg.LinAlgError:
-            break   # not a proper interior optimum (for example the degenerate fit with free variances)
-        direction = -np.linalg.solve(H, grad)
-        for t in 0.5 ** np.arange(12):
-            value = objective(theta + t * direction)
-            if value <= best:
-                theta, best = theta + t * direction, value
-                break
-        else:
-            break
-    grad = gradient(theta)
-    model = DNSModel.unpack(theta, maturities)
-    model.loglik = -float(best)
-    model.converged = bool(np.max(np.abs(grad)) < grad_tol)
-    return model
-
-
-def _hessian(f, theta, step: float) -> np.ndarray:
-    """Central-difference Hessian of f at theta, with the four-point formula on and off the diagonal."""
-    k = theta.size
-    H = np.zeros((k, k))
-    eye = np.eye(k) * step
-    for i in range(k):
-        for j in range(i, k):
-            H[i, j] = H[j, i] = (f(theta + eye[i] + eye[j]) - f(theta + eye[i] - eye[j])
-                                 - f(theta - eye[i] + eye[j]) + f(theta - eye[i] - eye[j])) / (4 * step ** 2)
-    return H
+    h = np.maximum(np.nanstd(Y - factors.to_numpy() @ ns_loadings(maturities, lam0).T, axis=0), 1e-3)
+    if common_h:
+        h = np.full(maturities.size, math.sqrt(np.mean(h ** 2)))
+    starts = [DNSModel(lam0, factors.mean().to_numpy(), var["A"], var["Sigma"] + 1e-8 * np.eye(3), h, maturities,
+                       common_h=common_h)]
+    if not common_h:
+        common = replace(fit_dns_kalman(yields, lam0, True, max_rounds, tol, grad_tol), common_h=False)
+        errors = Y - kalman_filter(common, Y)["filtered"] @ ns_loadings(maturities, common.lam).T
+        starts += [common, replace(common, h=np.maximum(np.nanstd(errors, axis=0), 1e-3))]
+    return max((_maximise_likelihood(start, Y, max_rounds, tol, grad_tol) for start in starts), key=lambda m: m.loglik)
 
 
 def parameter_names(maturities, common_h: bool = False) -> list[str]:
@@ -295,16 +323,11 @@ def parameter_names(maturities, common_h: bool = False) -> list[str]:
             + [f"chol Q {i}{j}" for i, j in zip(*np.tril_indices(3))] + h)
 
 
-def dns_standard_errors(model: DNSModel, yields, step: float = 1e-4) -> pd.Series:
-    """Asymptotic standard errors of the packed parameters from the inverse of the numerical Hessian of the
-    log-likelihood (central differences). The standard error of lambda itself is lambda x se(log lambda)."""
+def dns_standard_errors(model: DNSModel, yields) -> pd.Series:
+    """Asymptotic standard errors of the packed parameters from the inverse of the Hessian of the log-likelihood
+    (central differences of the exact gradient). The standard error of lambda itself is lambda x se(log lambda)."""
     Y = np.asarray(yields, dtype=float)
-    theta = model.pack()
-
-    def f(th):
-        return kalman_filter(DNSModel.unpack(th, model.maturities), Y, keep_states=False)["loglik"]
-
-    H = _hessian(f, theta, step)
+    H = _hessian(lambda theta: loglik_gradient(DNSModel.unpack(theta, model.maturities), Y)[1], model.pack())
     cov = np.linalg.pinv(-H)
     se = np.sqrt(np.where(np.diag(cov) > 0, np.diag(cov), np.nan))
     return pd.Series(se, index=parameter_names(model.maturities, model.common_h), name="standard error")

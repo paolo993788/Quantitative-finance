@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant_engine import garch
+from quant_engine import garch, require_cpp
 
 TRUE = {"mu": 0.02, "omega": 0.02, "alpha": 0.04, "gamma": 0.08, "beta": 0.90, "nu": 6.0}
 
@@ -21,7 +21,7 @@ def test_cpp_likelihood_matches_python(simulated, model, dist):
 
 
 @pytest.mark.parametrize("model,dist", [("gjr", "t"), ("garch", "normal")])
-def test_nelder_mead_matches_scipy_reference(simulated, model, dist):
+def test_estimates_match_scipy_reference(simulated, model, dist):
     r = simulated[:2000]
     cpp = garch.fit(r, model, dist, std_errors=False)
     ref = garch.fit_reference(r, model, dist)
@@ -30,6 +30,26 @@ def test_nelder_mead_matches_scipy_reference(simulated, model, dist):
     assert cpp.loglik >= ref.loglik - 1e-4
     for name in ("mu", "omega", "alpha", "beta"):
         assert cpp.params[name] == pytest.approx(ref.params[name], rel=2e-2, abs=2e-3)
+
+
+def test_gradient_matches_the_likelihood(simulated):
+    r, x = simulated[:1500], np.array([0.03, 0.03, 0.05, 0.06, 0.87, 7.0])
+
+    def nll(v):
+        return garch.nll_reference(r, dict(zip(garch.PARAM_NAMES, v)))
+
+    value, gradient = require_cpp().garch_nll_gradient(r, *x)
+    # Central differences with step 1e-5: truncation and rounding errors stay below 1e-5 of the gradient.
+    numeric = [(nll(x + e) - nll(x - e)) / 2e-5 for e in 1e-5 * np.eye(6)]
+    assert value == pytest.approx(nll(x), rel=1e-12)
+    np.testing.assert_allclose(gradient, numeric, rtol=1e-5, atol=1e-3)
+
+
+def test_quasi_newton_is_never_worse_than_nelder_mead(simulated):
+    for start in range(0, 6000, 1000):
+        r = simulated[start:start + 1000]
+        bfgs, simplex = (garch.fit(r, std_errors=False, method=method) for method in ("bfgs", "nelder-mead"))
+        assert bfgs.loglik >= simplex.loglik - 1e-6
 
 
 def test_parameter_recovery(simulated):

@@ -100,6 +100,25 @@ def test_parameter_packing_round_trip():
     assert len(ts.parameter_names(model.maturities, True)) == 20
 
 
+@pytest.mark.parametrize("common_h", [False, True])
+def test_score_matches_the_reference_likelihood(common_h):
+    model = _small_model()
+    if common_h:
+        model.h, model.common_h = np.full(3, 0.04), True
+    Y = np.random.default_rng(9).normal(2.0, 1.0, size=(30, 3))
+    Y[4, 0] = np.nan
+    Y[11, :] = np.nan
+    theta = model.pack()
+
+    def loglik(x):
+        return ts.kalman_filter(ts.DNSModel.unpack(x, model.maturities), Y, engine="numpy")["loglik"]
+
+    value, gradient = ts.loglik_gradient(model, Y)
+    numeric = [(loglik(theta + e) - loglik(theta - e)) / 2e-5 for e in 1e-5 * np.eye(theta.size)]
+    assert value == pytest.approx(loglik(theta), rel=1e-11)
+    np.testing.assert_allclose(gradient, numeric, rtol=1e-5, atol=1e-4)
+
+
 def test_maximum_likelihood_recovers_simulated_parameters():
     rng = np.random.default_rng(4)
     T, lam = 500, 0.7

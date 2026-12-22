@@ -162,6 +162,13 @@ class CalibrationResult:
     message: str
 
 
+def price_gradient(S, strikes, maturities, rates, q, params: HestonParams, option_type="call"):
+    """Prices and their derivatives with respect to (v0, kappa, theta, sigma, rho), one row per option, in closed form."""
+    core = require_cpp()
+    K, T, r = _as_arrays(strikes, maturities, rates)
+    return core.heston_price_gradient(S, K, T, r, q, *params.as_tuple(), option_type)
+
+
 def calibrate(S, strikes, maturities, rates, q, market_vols, initial: HestonParams,
               option_type="call", bounds=None) -> CalibrationResult:
     """Calibrate Heston parameters to implied volatilities.
@@ -169,7 +176,9 @@ def calibrate(S, strikes, maturities, rates, q, market_vols, initial: HestonPara
     The objective is the vector of price errors divided by the Black-Scholes
     vega at the market volatility, a first-order approximation of implied
     volatility errors that avoids inverting prices at every iteration. The
-    fit is reported in true implied-volatility terms.
+    trust-region least-squares solver receives the closed-form Jacobian of the
+    prices (Cui, del Bano Rollin and Germano, 2017). The fit is reported in
+    true implied-volatility terms.
     """
     from .black_scholes import bs_greeks, bs_price
 
@@ -179,14 +188,21 @@ def calibrate(S, strikes, maturities, rates, q, market_vols, initial: HestonPara
     vega = np.maximum(bs_greeks(S, K, T, r, q, market_vols, option_type)["vega"], 1e-8)
     if bounds is None:
         bounds = ([1e-4, 1e-2, 1e-4, 1e-2, -0.999], [1.0, 20.0, 1.0, 3.0, 0.999])
+    latest = {}   # SciPy asks for the residuals and then for the Jacobian at the same point
 
     def residuals(x):
-        model = price(S, K, T, r, q, HestonParams(*x), option_type)
-        return (model - market_prices) / vega
+        latest["x"] = x.copy()
+        prices, latest["jacobian"] = price_gradient(S, K, T, r, q, HestonParams(*x), option_type)
+        return (prices - market_prices) / vega
 
-    fit = optimize.least_squares(residuals, np.array(initial.as_tuple()), bounds=bounds,
+    def jacobian(x):
+        if not np.array_equal(latest.get("x"), x):
+            residuals(x)
+        return latest["jacobian"] / vega[:, None]
+
+    fit = optimize.least_squares(residuals, np.array(initial.as_tuple()), jac=jacobian, bounds=bounds,
                                  x_scale="jac", ftol=1e-12, xtol=1e-12, gtol=1e-12, max_nfev=2000)
-    params = HestonParams(*fit.x)
+    params = HestonParams(*(float(v) for v in fit.x))
     model_vols = implied_vols(price(S, K, T, r, q, params, option_type), S, K, T, r, q, option_type)
     errors = model_vols - market_vols
     return CalibrationResult(params, float(np.sqrt(np.mean(errors**2))), float(np.max(np.abs(errors))),

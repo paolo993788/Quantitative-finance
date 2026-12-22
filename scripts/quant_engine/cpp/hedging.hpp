@@ -74,6 +74,97 @@ inline double bs_delta(double S, double K, double tau, double r, double q, doubl
     return bs_price_greeks(S, K, tau, r, q, sigma, is_call).delta;
 }
 
+// A date of the hedge (inception, rebalancing or maturity) with everything in the Black-Scholes delta that does not
+// depend on the spot: delta = weight N((x + shift) / sd) with x = ln(S / S0), and the signs of x and of the weight
+// reversed for puts.
+struct HedgeDate {
+    int steps = 0;                             // simulation steps since the previous date
+    double shift = 0.0, sd = 0.0, weight = 0.0;
+    double grow_cash = 1.0, grow_units = 1.0;  // accrual since the previous date
+    double discount = 1.0;                     // to time 0, at the domestic rate
+
+    double delta(double x) const {
+        const double distance = std::copysign(1.0, weight) * (x + shift);
+        if (sd < 1e-14) return distance > 0.0 ? weight : 0.0;  // the payoff is known
+        return weight * norm_cdf(distance / sd);
+    }
+};
+
+inline std::vector<HedgeDate> hedge_dates(const HedgeContract& c) {
+    const double dt = c.T / c.n_steps, moneyness = std::log(c.S0 / c.K);
+    const double carry = c.r_dom - c.r_for + 0.5 * c.sigma_hedge * c.sigma_hedge;
+    const int every = c.rebalance_every > 0 ? c.rebalance_every : c.n_steps;
+    std::vector<HedgeDate> dates;
+    for (int step = 0, previous = 0;; previous = step, step = std::min(step + every, c.n_steps)) {
+        const double elapsed = (step - previous) * dt, tau = std::max(c.T - step * dt, 0.0);
+        dates.push_back({step - previous, moneyness + carry * tau, c.sigma_hedge * std::sqrt(tau),
+                         (c.is_call ? 1.0 : -1.0) * std::exp(-c.r_for * tau), std::exp(c.r_dom * elapsed),
+                         std::exp(c.r_for * elapsed), std::exp(-c.r_dom * step * dt)});
+        if (step == c.n_steps) return dates;
+    }
+}
+
+// Real-world dynamics: `next` advances the state by one simulation step and returns the log return.
+struct GbmPath {
+    double drift, vol;
+
+    double next(Xoshiro256& rng) { return drift + vol * rng.normal(); }
+};
+
+struct HestonPath {
+    HestonQeStep step;
+    double drift, v;
+
+    double next(Xoshiro256& rng) { return drift + step(v, rng); }
+};
+
+struct GarchFhsPath {
+    const HedgeDynamics* d;
+    double var;  // percent^2
+
+    double next(Xoshiro256& rng) {
+        const std::vector<double>& z = d->residuals;
+        const std::size_t i = std::min(static_cast<std::size_t>(rng.uniform() * static_cast<double>(z.size())), z.size() - 1);
+        const double e = std::sqrt(var) * z[i];  // percent
+        var = d->g_omega + (d->g_alpha + (e < 0.0 ? d->g_gamma : 0.0)) * e * e + d->g_beta * var;
+        return (d->g_mu + e) / 100.0;
+    }
+};
+
+// Simulates paths first, ..., last - 1 from the common initial state `start` and stores their results.
+template <class Path>
+void hedge_paths(const HedgeContract& c, const std::vector<HedgeDate>& dates, const Path& start, Xoshiro256& rng,
+                 std::size_t first, std::size_t last, HedgeResult& res) {
+    const bool hedged = c.rebalance_every > 0;
+    for (std::size_t p = first; p < last; ++p) {
+        Path path = start;
+        double x = 0.0, S = c.S0;  // x = ln(S / S0)
+        double units = hedged ? dates.front().delta(x) : 0.0;
+        double total_cost = c.cost_rate * std::abs(units) * S;
+        double cash = res.premium - units * S - total_cost;
+        for (std::size_t k = 1; k < dates.size(); ++k) {
+            const HedgeDate& date = dates[k];
+            for (int step = 0; step < date.steps; ++step) x += path.next(rng);
+            S = c.S0 * std::exp(x);
+            cash *= date.grow_cash;
+            units *= date.grow_units;
+            if (k + 1 == dates.size()) break;  // maturity: settled below
+            const double target = date.delta(x), trade = target - units;
+            const double cost = c.cost_rate * std::abs(trade) * S;
+            cash -= trade * S + cost;
+            total_cost += cost * date.discount;
+            units = target;
+        }
+        const double payoff = c.is_call ? std::max(S - c.K, 0.0) : std::max(c.K - S, 0.0);
+        const double liquidation = c.cost_rate * std::abs(units) * S, discount = dates.back().discount;
+        res.pnl[p] = (cash + units * S - liquidation - payoff) * discount;
+        res.costs[p] = total_cost + liquidation * discount;
+        res.final_spot[p] = S;
+    }
+}
+
+// Paths are simulated in blocks of 1024, each with its own random stream, so the results do not depend on the number of
+// threads.
 inline HedgeResult simulate_hedge(const HedgeContract& c, const HedgeDynamics& d, long long n_paths, std::uint64_t seed,
                                   int n_threads = 0) {
     if (c.n_steps < 1 || n_paths < 1 || c.T <= 0.0 || c.S0 <= 0.0 || c.K <= 0.0 || c.rebalance_every < 0 || c.cost_rate < 0.0)
@@ -82,87 +173,24 @@ inline HedgeResult simulate_hedge(const HedgeContract& c, const HedgeDynamics& d
     if (d.kind == Dynamics::GarchFhs && (d.residuals.empty() || !(d.g_var0 > 0.0)))
         throw std::invalid_argument("GARCH-FHS needs residuals and a positive initial variance");
 
-    const double dt = c.T / c.n_steps;
-    const double grow_for = std::exp(c.r_for * dt), grow_dom = std::exp(c.r_dom * dt);
     HedgeResult res;
     res.premium = bs_price(c.S0, c.K, c.T, c.r_dom, c.r_for, c.sigma_price, c.is_call);
-    const std::size_t n = static_cast<std::size_t>(n_paths);
+    const std::size_t n = static_cast<std::size_t>(n_paths), block = 1024;
     res.pnl.assign(n, 0.0);
     res.costs.assign(n, 0.0);
     res.final_spot.assign(n, 0.0);
 
-    // Heston QE constants (real-world drift mu).
-    const HestonParams& h = d.heston;
-    const double E = std::exp(-h.kappa * dt), s2 = h.sigma * h.sigma;
-    const double K0 = -h.rho * h.kappa * h.theta * dt / h.sigma;
-    const double K1 = 0.5 * dt * (h.kappa * h.rho / h.sigma - 0.5) - h.rho / h.sigma;
-    const double K2 = 0.5 * dt * (h.kappa * h.rho / h.sigma - 0.5) + h.rho / h.sigma;
-    const double K3 = 0.5 * dt * (1.0 - h.rho * h.rho), K4 = K3;
-
-    const long long block = 1024;
-    const std::size_t n_blocks = static_cast<std::size_t>((n_paths + block - 1) / block);
-    parallel_for(n_blocks, n_threads, [&](std::size_t b) {
-        Xoshiro256 rng(seed, b);
-        const long long start = static_cast<long long>(b) * block, stop = std::min(n_paths, start + block);
-        for (long long p = start; p < stop; ++p) {
-            double S = c.S0;
-            double v = h.v0;           // Heston variance
-            double g_var = d.g_var0;   // GARCH variance (percent^2)
-            double units = c.rebalance_every > 0 ? bs_delta(S, c.K, c.T, c.r_dom, c.r_for, c.sigma_hedge, c.is_call) : 0.0;
-            double cost = c.cost_rate * std::abs(units) * S;
-            double cash = res.premium - units * S - cost;
-            double total_cost = cost;
-            for (int step = 1; step <= c.n_steps; ++step) {
-                // Advance the underlying one step.
-                double log_ret;
-                if (d.kind == Dynamics::GBM) {
-                    log_ret = (d.mu - 0.5 * d.sigma * d.sigma) * dt + d.sigma * std::sqrt(dt) * rng.normal();
-                } else if (d.kind == Dynamics::Heston) {
-                    const double m = h.theta + (v - h.theta) * E;
-                    const double s_sq = v * s2 * E * (1.0 - E) / h.kappa + h.theta * s2 * (1.0 - E) * (1.0 - E) / (2.0 * h.kappa);
-                    const double psi = s_sq / (m * m);
-                    double v_next;
-                    if (psi <= 1.5) {
-                        const double inv = 2.0 / psi;
-                        const double b2 = inv - 1.0 + std::sqrt(inv) * std::sqrt(inv - 1.0);
-                        const double z = std::sqrt(b2) + rng.normal();
-                        v_next = m / (1.0 + b2) * z * z;
-                    } else {
-                        const double prob = (psi - 1.0) / (psi + 1.0);
-                        const double u = rng.uniform();
-                        v_next = u <= prob ? 0.0 : std::log((1.0 - prob) / (1.0 - u)) * m / (1.0 - prob);
-                    }
-                    log_ret = d.mu * dt + K0 + K1 * v + K2 * v_next +
-                              std::sqrt(std::max(K3 * v + K4 * v_next, 0.0)) * rng.normal();
-                    v = v_next;
-                } else {
-                    const std::size_t idx = std::min(static_cast<std::size_t>(rng.uniform() * d.residuals.size()),
-                                                     d.residuals.size() - 1);
-                    const double e = std::sqrt(g_var) * d.residuals[idx];  // percent
-                    log_ret = (d.g_mu + e) / 100.0;
-                    g_var = d.g_omega + (d.g_alpha + (e < 0.0 ? d.g_gamma : 0.0)) * e * e + d.g_beta * g_var;
-                }
-                S *= std::exp(log_ret);
-                cash *= grow_dom;
-                units *= grow_for;
-                if (step < c.n_steps && c.rebalance_every > 0 && step % c.rebalance_every == 0) {
-                    const double target = bs_delta(S, c.K, c.T - step * dt, c.r_dom, c.r_for, c.sigma_hedge, c.is_call);
-                    const double trade = target - units;
-                    const double trade_cost = c.cost_rate * std::abs(trade) * S;
-                    cash -= trade * S + trade_cost;
-                    total_cost += trade_cost * std::exp(-c.r_dom * step * dt);
-                    units = target;
-                }
-            }
-            const double payoff = c.is_call ? std::max(S - c.K, 0.0) : std::max(c.K - S, 0.0);
-            const double liquidation = c.cost_rate * std::abs(units) * S;
-            cash += units * S - liquidation - payoff;
-            total_cost += liquidation * std::exp(-c.r_dom * c.T);
-            res.pnl[p] = cash * std::exp(-c.r_dom * c.T);
-            res.costs[p] = total_cost;
-            res.final_spot[p] = S;
-        }
-    });
+    const double dt = c.T / c.n_steps;
+    const std::vector<HedgeDate> dates = hedge_dates(c);
+    const auto run = [&](const auto& start) {
+        parallel_for((n + block - 1) / block, n_threads, [&](std::size_t b) {
+            Xoshiro256 rng(seed, b);
+            hedge_paths(c, dates, start, rng, b * block, std::min(n, (b + 1) * block), res);
+        });
+    };
+    if (d.kind == Dynamics::GBM) run(GbmPath{(d.mu - 0.5 * d.sigma * d.sigma) * dt, d.sigma * std::sqrt(dt)});
+    else if (d.kind == Dynamics::Heston) run(HestonPath{HestonQeStep(d.heston, dt), d.mu * dt, d.heston.v0});
+    else run(GarchFhsPath{&d, d.g_var0});
     return res;
 }
 
