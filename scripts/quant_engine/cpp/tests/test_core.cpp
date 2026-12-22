@@ -342,6 +342,21 @@ void test_finite_difference_american() {
     CHECK(below_strike);
     CHECK(monotone);
     CHECK(am.exercise_boundary.size() == am.tau_grid.size());
+    // Perpetual options have a closed form (Merton, 1973): value A S^beta up to the critical price K beta / (beta - 1),
+    // where beta solves sigma^2 beta (beta - 1) / 2 + (r - q) beta = r. At 150 years the critical price is reached
+    // within 1% of a grid step (0.7%, 0.4% and 0.3% observed), so it is located well inside the step.
+    struct Perpetual {
+        double r, q, sigma;
+        bool is_call;
+    };
+    for (const Perpetual& c : {Perpetual{0.05, 0.0, 0.2, false}, Perpetual{0.03, 0.06, 0.25, true}, Perpetual{0.05, 0.02, 0.3, false}}) {
+        const double m = 0.5 - (c.r - c.q) / (c.sigma * c.sigma), root = std::sqrt(m * m + 2.0 * c.r / (c.sigma * c.sigma));
+        const double beta = c.is_call ? m + root : m - root, critical = 100.0 * beta / (beta - 1.0);
+        const qe::FdResult fd = qe::bs_finite_difference(100, 100, 150.0, c.r, c.q, c.sigma, c.is_call, true, 1600, 1600);
+        const double grid_step = critical * (fd.spot_grid[1] / fd.spot_grid[0] - 1.0);
+        CHECK_CLOSE(fd.exercise_boundary.back(), critical, 0.01 * grid_step);
+        CHECK_CLOSE(fd.price, std::abs(critical - 100.0) * std::pow(100.0 / critical, beta), 5e-3);
+    }
     // Without dividends early exercise of a call is never optimal (Merton, 1973).
     const qe::FdResult am_call = qe::bs_finite_difference(100, 100, 1.0, 0.05, 0.0, 0.3, true, true);
     const qe::FdResult eu_call = qe::bs_finite_difference(100, 100, 1.0, 0.05, 0.0, 0.3, true, false);

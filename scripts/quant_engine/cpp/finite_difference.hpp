@@ -116,6 +116,25 @@ inline int projected_sor(const ImplicitStep& A, const std::vector<double>& rhs, 
     return max_iter;
 }
 
+// Critical price: the edge of the exercise region that starts at the end of the grid where the option is deepest in the
+// money (NaN without one). By smooth pasting the premium over the payoff leaves zero as a parabola in log S, and so does
+// the discrete solution, whose second difference is constant next to the edge: the edge is therefore the vertex of the
+// parabola through the last node where V equals the payoff and the next two, at most half a node away from the former.
+inline double critical_price(const std::vector<double>& S, const std::vector<double>& V, const std::vector<double>& payoff,
+                             bool is_call, double tol) {
+    const int n = static_cast<int>(S.size()), step = is_call ? -1 : 1;
+    int j = is_call ? n - 1 : 0;
+    const auto exercised = [&](int i) { return payoff[i] > 0.0 && V[i] - payoff[i] < tol; };
+    if (!exercised(j)) return std::numeric_limits<double>::quiet_NaN();
+    while (j + step >= 0 && j + step < n && exercised(j + step)) j += step;
+    if (j + 2 * step < 0 || j + 2 * step >= n || payoff[j + 2 * step] <= 0.0) return S[j];
+    const double e1 = V[j + step] - payoff[j + step], e2 = V[j + 2 * step] - payoff[j + 2 * step];
+    const double curvature = e2 - 2.0 * e1;
+    if (curvature <= 0.0) return S[j];
+    const double nodes = std::clamp((0.5 * e2 - 2.0 * e1) / curvature, -0.5, 0.5);
+    return S[j] * std::pow(S[j + step] / S[j], nodes);
+}
+
 // `omega` is the relaxation parameter of PSOR and `psor_tol` its tolerance relative to the strike.
 inline FdResult bs_finite_difference(double S0, double K, double T, double r, double q, double sigma,
                                      bool is_call, bool american, int n_space = 400, int n_time = 400,
@@ -181,20 +200,8 @@ inline FdResult bs_finite_difference(double S0, double K, double T, double r, do
                                    ? policy_iteration(A, rhs, payoff, exercised, V, 1e-13 * K) : 0;
             // PSOR on request, or if the exercise region did not settle.
             res.iterations += solves > 0 ? solves : projected_sor(A, rhs, payoff, V, omega, psor_tol * K);
-            // Critical price: edge of the region where V equals the payoff.
-            double boundary = std::numeric_limits<double>::quiet_NaN();
-            const double tol = 1e-9 * K;
-            if (is_call) {
-                for (int j = M; j >= 0; --j) {
-                    if (payoff[j] > 0.0 && V[j] - payoff[j] < tol) boundary = S[j]; else if (payoff[j] > 0.0) break;
-                }
-            } else {
-                for (int j = 0; j <= M; ++j) {
-                    if (payoff[j] > 0.0 && V[j] - payoff[j] < tol) boundary = S[j]; else if (payoff[j] > 0.0) break;
-                }
-            }
+            res.exercise_boundary.push_back(critical_price(S, V, payoff, is_call, 1e-9 * K));
             res.tau_grid.push_back(tau);
-            res.exercise_boundary.push_back(boundary);
         }
     }
 
