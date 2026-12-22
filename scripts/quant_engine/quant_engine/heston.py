@@ -177,7 +177,7 @@ def calibrate(S, strikes, maturities, rates, q, market_vols, initial: HestonPara
     vega at the market volatility, a first-order approximation of implied
     volatility errors that avoids inverting prices at every iteration. The
     trust-region least-squares solver receives the closed-form Jacobian of the
-    prices (Cui, del Bano Rollin and Germano, 2017). The fit is reported in
+    prices (Cui, del Baño Rollin and Germano, 2017). The fit is reported in
     true implied-volatility terms.
     """
     from .black_scholes import bs_greeks, bs_price

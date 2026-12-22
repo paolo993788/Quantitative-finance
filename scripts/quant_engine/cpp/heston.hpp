@@ -6,7 +6,7 @@
 // Piterbarg, 2010, section 9.3) and the characteristic function in the "little Heston trap" form (Albrecher, Mayer,
 // Schoutens and Tistaert, 2007), which has no branch-cut discontinuity. Options with the same maturity share the
 // evaluations of the characteristic function, and its closed-form derivatives give the gradient of the prices with
-// respect to the five parameters (as in Cui, del Bano Rollin and Germano, 2017) for the calibration.
+// respect to the five parameters (as in Cui, del Baño Rollin and Germano, 2017) for the calibration.
 //
 // Monte Carlo prices use the Quadratic-Exponential (QE) scheme of Andersen (2008) for the variance and his central
 // discretisation of log S.

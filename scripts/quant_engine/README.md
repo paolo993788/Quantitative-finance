@@ -137,7 +137,7 @@ $$C = C_{BS}(w) - \frac{\sqrt{SK}\thinspace e^{-(r+q)T/2}}{\pi}\int_0^\infty \ma
 where $\psi(u)=\mathrm{E}\left[(S_T/F)^{\frac12+iu}\right]$ is in the "little Heston trap" form of Albrecher et al. (2007) and $w$ is the expected integrated variance. Puts follow from put-call parity.
 
 - **Integration:** 16-point Gauss-Legendre panels, as wide as the scale of the integrand, until a bound on the tail falls below $10^{-14}$. Options with the same maturity share the evaluations of $\psi$.
-- **Calibration** (`quant_engine/heston.py`): `scipy.optimize.least_squares` minimises vega-weighted price errors with the exact Jacobian. The derivatives of $\psi$ with respect to the five parameters are in closed form, as in Cui, del Bano Rollin and Germano (2017), so prices and Jacobian together cost less than twice the prices alone.
+- **Calibration** (`quant_engine/heston.py`): `scipy.optimize.least_squares` minimises vega-weighted price errors with the exact Jacobian. The derivatives of $\psi$ with respect to the five parameters are in closed form, as in Cui, del Baño Rollin and Germano (2017), so prices and Jacobian together cost less than twice the prices alone.
 - **Monte Carlo:** QE scheme of Andersen (2008) with $\psi_c = 1.5$ and central discretisation ($\gamma_1=\gamma_2=\tfrac12$), without martingale correction.
 
 **GARCH** (`cpp/garch.hpp`, `cpp/optimize.hpp`):
@@ -320,7 +320,7 @@ CI runs the benchmark with small inputs (`--quick`) as a smoke test, without che
 - Blackman, D. and Vigna, S. (2021). Scrambled linear pseudorandom number generators. *ACM Transactions on Mathematical Software*, 47(4). Reference code in the public domain: https://prng.di.unimi.it/
 - Bokanowski, O., Maroso, S. and Zidani, H. (2009). Some convergence results for Howard's algorithm. *SIAM Journal on Numerical Analysis*, 47(4), 3001-3026.
 - Christoffersen, P. F. (1998). Evaluating interval forecasts. *International Economic Review*, 39(4), 841-862.
-- Cui, Y., del Bano Rollin, S. and Germano, G. (2017). Full and fast calibration of the Heston stochastic volatility model. *European Journal of Operational Research*, 263(2), 625-638.
+- Cui, Y., del Baño Rollin, S. and Germano, G. (2017). Full and fast calibration of the Heston stochastic volatility model. *European Journal of Operational Research*, 263(2), 625-638.
 - Diebold, F. X. and Li, C. (2006). Forecasting the term structure of government bond yields. *Journal of Econometrics*, 130(2), 337-364.
 - Diebold, F. X. and Mariano, R. S. (1995). Comparing predictive accuracy. *Journal of Business and Economic Statistics*, 13(3), 253-263.
 - Diebold, F. X., Rudebusch, G. D. and Aruoba, S. B. (2006). The macroeconomy and the yield curve: a dynamic latent factor approach. *Journal of Econometrics*, 131(1-2), 309-338.
