@@ -1,9 +1,9 @@
 """GARCH(1,1) and GJR-GARCH(1,1) estimation and forecasting.
 
-The C++ engine performs maximum-likelihood estimation (Nelder-Mead) and the
-rolling out-of-sample forecasts. Constraints: omega > 0, alpha >= 0,
-beta >= 0, alpha + gamma >= 0 (gamma may be negative) and
-alpha + gamma / 2 + beta < 1; this module adds a pure Python reference
+The C++ engine performs maximum-likelihood estimation (BFGS with the exact
+gradient, Nelder-Mead as a check) and the rolling out-of-sample forecasts.
+Constraints: omega, alpha, beta and alpha + gamma > 0 (gamma may be negative)
+and alpha + gamma / 2 + beta < 1. This module adds a pure Python reference
 likelihood, a SciPy-based reference estimator, standard errors and the news
 impact curve. Returns are expected in percent (100 x log-returns), which keeps
 the optimisation well scaled.
