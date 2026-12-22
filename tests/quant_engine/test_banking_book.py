@@ -5,8 +5,7 @@ import pandas as pd
 import pytest
 
 from quant_engine import banking_book as bb
-from quant_engine import synthetic
-from quant_engine import term_structure as ts
+from quant_engine import irrbb, synthetic
 from quant_engine.curves import SvenssonCurve
 
 CURVE = SvenssonCurve(2.6, -0.6, -1.2, 1.5, 1.8, 12.0)
@@ -19,7 +18,7 @@ def test_balance_sheet_balances_and_floating_positions_are_at_par():
     pos = book.positions(CURVE.zero_rate)
     for name in ("floating corporate loans", "central bank funding"):
         t, a = pos[name]
-        assert abs(ts.present_value(t, a, CURVE.zero_rate(t))) == pytest.approx(
+        assert abs(irrbb.present_value(t, a, CURVE.zero_rate(t))) == pytest.approx(
             book.floating_loans if name.startswith("floating") else book.central_bank_funding, rel=1e-12)
 
 
@@ -82,13 +81,13 @@ def test_historical_eve_batches_match_rowwise_shocks_with_swaps_and_floor():
     months, swaps = 12, [(25.0, 10), (-12.0, 5)]
     t, amounts = book.cashflows(CURVE.zero_rate, swaps)(None)
     base = CURVE.zero_rate(t)
-    pv0 = ts.present_value(t, amounts, base)
-    floor = ts.eba_floor(t, base)
+    pv0 = irrbb.present_value(t, amounts, base)
+    floor = irrbb.eba_floor(t, base)
     rates = np.array([SvenssonCurve.from_series(row).zero_rate(t) for _, row in frame.iterrows()])
     shocked = base + (rates[months:] - rates[:-months])
     assert np.any(shocked < floor)
     expected = pd.Series(
-        [ts.present_value(t, amounts, np.maximum(rate, floor)) - pv0 for rate in shocked],
+        [irrbb.present_value(t, amounts, np.maximum(rate, floor)) - pv0 for rate in shocked],
         index=frame.index[months:], name="change in EVE",
     )
     actual = book.historical_eve_changes(CURVE.zero_rate, frame, months, swaps)
