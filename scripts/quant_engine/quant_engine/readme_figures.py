@@ -13,22 +13,29 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 
 from . import banking_book, curves, data, garch, hedging, risk, synthetic
 from . import term_structure as ts
-from .figstyle import header, new_figure, point_label, render
+from .figstyle import (DASH, DOTTED, axis_titles, blend, canvas, compose, number, number_axis, panel_title, render,
+                       signed)
 
 # Settings shared with the notebooks (FX option desk case study and FX risk notebook).
 VALUATION_DATE, NOTIONAL_EUR, TENOR_DAYS, COST_RATE = "2025-12-31", 10_000_000, 126, 0.5e-4
 ASSUMED_RATES, SEED = {"EUR": 0.020, "USD": 0.040}, 20251231
 START, END, CURRENCIES, WINDOW, REFIT_EVERY, VAR_ALPHA = "1999-01-04", "2025-12-31", ("USD", "GBP", "JPY", "CHF"), 1000, 20, 0.01
+EXPECTED_EXCEPTIONS = 2.5   # 1% of 250 trading days
 # Settings shared with the yield-curve and IRRBB notebook.
 YC_START, YC_END = "2004-09-01", "2025-12-31"
 MATURITIES = np.array([0.25, 0.5, 1, 2, 3, 5, 7, 10, 15, 20, 30])
 FIRST_ORIGIN, HORIZON = "2014-12-31", 12
-REGIMES = {"2015-2021: negative rates": ("2015-01-01", "2021-12-31"), "2022-2025: tightening and easing": ("2022-01-01", "2025-12-31")}
+REGIMES = {"2015-2021: negative rates": ("2015-01-01", "2021-12-31"),
+           "2022-2025: tightening and easing": ("2022-01-01", "2025-12-31")}
+EVE_LABELS = {"worst historical year": "Worst year in history"}
 
 
 def _rates(official, T):
@@ -109,10 +116,9 @@ def load_rates(official=True) -> dict:
 
     zero = curves.SvenssonCurve.from_series(svensson.iloc[-1]).zero_rate
     book = banking_book.BankBook()
-    designs = {"Pay fixed, fitted to the six scenarios": dict(),
-               "Pay or receive, fitted to the six scenarios": dict(allow_receive=True, penalty=1e-4),
-               "Pay or receive, fitted to scenarios and history": dict(allow_receive=True, penalty=1e-2,
-                                                                       svensson_monthly=monthly)}
+    designs = {"Pay-fixed swaps, fitted to the scenarios": dict(),
+               "Pay or receive, fitted to the scenarios": dict(allow_receive=True, penalty=1e-4),
+               "Pay or receive, fitted to history too": dict(allow_receive=True, penalty=1e-2, svensson_monthly=monthly)}
     eve = {"Unhedged": book.delta_eve(zero)}
     hist = {"Unhedged": book.historical_eve_changes(zero, monthly)}
     for name, kw in designs.items():
@@ -127,130 +133,162 @@ def load_rates(official=True) -> dict:
             "base_date": svensson.index[-1]}
 
 
+def _density(sample, grid, bandwidth):
+    """Density of a large sample on a regular grid: histogram smoothed with a normal kernel."""
+    step = grid[1] - grid[0]
+    counts, _ = np.histogram(sample, bins=np.r_[grid - step / 2, grid[-1] + step / 2])
+    kernel = np.exp(-0.5 * (np.arange(-4 * bandwidth, 4 * bandwidth + step, step) / bandwidth) ** 2)
+    return np.convolve(counts, kernel / kernel.sum(), mode="same") / (len(sample) * step)
+
+
 def hedging_pnl(t, d):
-    fig, ax = new_figure(t)
-    fig.subplots_adjust(right=0.97, bottom=0.17)
-    edges = np.linspace(-250, 100, 141)
-    centres = 0.5 * (edges[1:] + edges[:-1])
-    es = {}
-    for k, (name, pnl) in enumerate(d["pnl"].items()):
-        dens, _ = np.histogram(pnl / 1e3, bins=edges, density=True)
-        ax.plot(centres, dens, color=t["series"][k], lw=1.8, label=name)
-        es[name] = hedging.pnl_summary(pnl)["ES 97.5%"] / 1e3
-    ax.axvline(0, color=t["axis"], lw=1)
-    top = ax.get_ylim()[1]
-    for k, (name, v) in enumerate(es.items()):
-        ax.plot([-v, -v], [0, top * (0.18 + 0.1 * k)], color=t["series"][k], lw=1)
-        ax.annotate(f"ES 97.5%: EUR {v:,.0f}k", (-v, top * (0.18 + 0.1 * k)), xytext=(-4, 0), textcoords="offset points",
-                    fontsize=8, color=t["ink2"], va="center", ha="right")
-    ax.set_yticks([])
+    fig, ax = canvas(5.4)
+    grid = np.arange(-300.0, 151.0)
+    pnl = {name: values / 1e3 for name, values in d["pnl"].items()}
+    density = {name: _density(values, grid, 2.5) for name, values in pnl.items()}
+    es = {name: hedging.pnl_summary(values)["ES 97.5%"] for name, values in pnl.items()}
+    top = max(v.max() for v in density.values())
+    base = {name: 1.12 * top * k for k, name in enumerate(reversed(density))}     # first model in the top row
+    for (name, y), color in zip(density.items(), t["series"]):
+        y0 = base[name]
+        shown = y > 0.004 * top                                                   # beyond, the curve is the baseline
+        ax.fill_between(grid[shown], y0, y0 + y[shown], color=blend(color, t["surface"], t["band"][1]), lw=0, zorder=2)
+        ax.plot(grid[shown], y0 + y[shown], color=color, lw=2.0, zorder=3)
+        ax.axhline(y0, color=t["axis"], lw=0.8, zorder=1)
+        ax.plot([-es[name]], [y0], "o", ms=9, color=color, mec=t["surface"], mew=1.8, zorder=6, clip_on=False)
+        ax.annotate(f"ES {number(-es[name])}", (-es[name], y0), xytext=(0, 10), textcoords="offset points", ha="center",
+                    va="bottom", fontsize=10.5, weight="bold", color=t["ink"])
+    ax.axvline(0, color=t["axis"], lw=0.9, ls=DOTTED, zorder=1)
+    ax.set_xlim(-190, 90)
+    ax.set_ylim(-0.02 * top, 1.12 * top * len(density))
+    ax.set_yticks(list(base.values()), [name.replace(" (", "\n(") for name in base], va="bottom", linespacing=1.3)
     ax.grid(axis="y", visible=False)
-    ax.set_xlabel("P&L of the hedged short option, EUR thousand")
-    ax.legend(loc="upper left")
-    ratio = es["GARCH with historical shocks (FHS)"] / es["Constant volatility (GBM)"]
-    header(fig, t, f"A constant-volatility model understates the tail risk {ratio:.1f} times",
-           "Six-month EUR call sold to an exporter, EUR 10 million, delta-hedged daily at the fair volatility: P&L distribution",
-           d["source"] + "; 200,000 paths per model, seed 20251231")
-    fig.texts[-1].set_y(0.015)
+    ax.grid(axis="x", visible=True)
+    ax.spines["bottom"].set_visible(False)
+    number_axis(ax, "x")
+    first, *_, last = es
+    compose(fig, ax, t, f"Constant volatility understates the tail risk of the hedge by a factor of {es[last] / es[first]:.0f}",
+            "P&L of a six-month EUR call on EUR 10 million, sold to an exporter and delta-hedged daily, EUR thousand. The dot marks\n"
+            "the expected shortfall (ES), the mean of the worst 2.5% of 200,000 simulated paths",
+            d["source"] + "; same premium and random seed (20251231) for the three models")
     return fig
 
 
 def hedging_frontier(t, d):
     f = d["frontier"] / 1e3
-    fig, ax = new_figure(t)
-    fig.subplots_adjust(right=0.95, bottom=0.17)
-    ax.grid(axis="x", visible=True)
-    ax.plot(f["std"], f["cost"], color=t["series"][0], lw=1.6)
+    fig, ax = canvas(5.0)
+    color = t["series"][0]
+    ax.plot(f["std"], f["cost"], color=color, lw=2.2, zorder=3)
+    ax.plot(f["std"], f["cost"], "o", ms=9, color=color, mec=t["surface"], mew=2, zorder=4, ls="none")
     for label, row in f.iterrows():
-        point_label(ax, t, row["std"], row["cost"], label, t["series"][0], dx=6, dy=4, ha="left")
-    ax.set(xlabel="standard deviation of the hedged P&L, EUR thousand", ylabel="expected transaction costs, EUR thousand")
-    ax.set_xlim(f["std"].min() * 0.9, f["std"].max() * 1.12)
-    ax.set_ylim(0, f["cost"].max() * 1.2)
-    header(fig, t, "Transaction costs and hedging risk by rebalancing frequency",
-           "Cost and risk of the delta hedge by rebalancing frequency (GARCH dynamics with historical shocks, same random paths)",
-           d["source"])
-    fig.texts[-1].set_y(0.015)
+        ax.annotate(f"risk {row['std']:.0f}, cost {row['cost']:.1f}", (row["std"], row["cost"]), xytext=(5, 8),
+                    textcoords="offset points", fontsize=9, color=t["ink2"], ha="left", va="bottom")
+        ax.annotate(label[0].upper() + label[1:], (row["std"], row["cost"]), xytext=(5, 21), textcoords="offset points",
+                    fontsize=10, weight="bold", color=t["ink"], ha="left", va="bottom")
+    ax.grid(axis="x", visible=True)
+    ax.set_xlim(5 * np.floor(f["std"].min() / 5) - 1, f["std"].max() + 7)
+    ax.set_ylim(0, 1.25 * f["cost"].max())
+    number_axis(ax)
+    axis_titles(ax, t, "Standard deviation of the hedged P&L, EUR thousand", "Expected transaction costs, EUR thousand")
+    cut = 1 - f.loc["daily", "std"] / f.loc["monthly", "std"]
+    extra = 100 * round(10 * (f.loc["daily", "cost"] - f.loc["monthly", "cost"]))
+    compose(fig, ax, t, f"Hedging daily, not monthly, cuts risk by {cut:.0%} for EUR {extra:,.0f} more in costs",
+            "The option of the previous chart under GARCH dynamics with historical shocks, by rebalancing frequency (same random paths)",
+            d["source"])
     return fig
 
 
 def var_exceptions(t, d):
     ex = d["exceptions"]
-    fig, ax = new_figure(t)
-    fig.subplots_adjust(right=0.86)
-    x = np.arange(len(ex))
-    width = 0.36
-    for k, col in enumerate(ex.columns):
-        ax.bar(x + (k - 0.5) * (width + 0.04), ex[col].to_numpy(), width, color=t["series"][k], label=col)
-    for level, label in ((5, "yellow zone from 5"), (10, "red zone from 10")):
-        ax.axhline(level, color=t["axis"], lw=1)
-        ax.annotate(label, (x[-1] + 0.6, level), xytext=(4, 4), textcoords="offset points", va="bottom", fontsize=8,
-                    color=t["ink2"], annotation_clip=False)
-    worst = ex.iloc[:, 0].idxmax()
-    ax.annotate(f"{worst}: {int(ex.loc[worst].iloc[0])} exceptions for historical simulation", (list(ex.index).index(worst) - 0.2, ex.loc[worst].iloc[0]),
-                xytext=(0, 4), textcoords="offset points", ha="center", va="bottom", fontsize=9, color=t["ink2"])
-    ax.set_xticks(x[::2], [str(y) for y in ex.index[::2]])
-    ax.set_ylim(0, max(ex.to_numpy().max() * 1.2, 12))
-    ax.yaxis.set_major_locator(__import__("matplotlib").ticker.MaxNLocator(integer=True))
-    ax.legend(loc="upper right")
-    fhs = ex.columns[1]
-    title = ("Filtered historical simulation stays out of the red zone" if not (ex[fhs] >= 10).any()
-             else "Exceptions of the one-day 99% VaR by year")
-    header(fig, t, title,
-           "One-day 99% VaR exceptions per year, book of USD, GBP, JPY and CHF against the euro (2.5 expected per year)",
-           d["source"].split(";")[0])
+    zones = [(5, t["series"][0]), (10, t["series"][3]), (np.inf, t["negative"])]
+    fig, axes = canvas(4.9, 2)
+    for ax, (name, counts) in zip(axes, ex.items()):
+        ax.bar(counts.index, counts, 0.74, color=[next(c for limit, c in zones if n < limit) for n in counts], zorder=3)
+        ax.axhline(EXPECTED_EXCEPTIONS, color=t["ink2"], lw=1.0, ls=DOTTED, zorder=4)
+        for year, n in counts[counts >= 5].items():
+            ax.annotate(f"{n}", (year, n), xytext=(0, 3), textcoords="offset points", ha="center", va="bottom", fontsize=9,
+                        color=t["ink2"])
+        yellow, red = int(((counts >= 5) & (counts < 10)).sum()), int((counts >= 10).sum())
+        panel_title(ax, t, name, f"{yellow} years in the yellow zone, {red if red else 'none'} in the red zone")
+        ax.set_xlim(counts.index[0] - 0.7, counts.index[-1] + 0.7)
+        ax.set_xticks([y for y in counts.index if y % 5 == 0])
+        ax.set_ylim(0, 1.12 * max(ex.to_numpy().max(), 10))
+        ax.yaxis.set_major_locator(plt.MultipleLocator(5))
+    axes[1].tick_params(labelleft=False)
+    key = [Patch(facecolor=c, edgecolor="none", label=label) for (_, c), label in
+           zip(zones, ("Green zone: up to 4", f"Yellow zone: 5{DASH}9", "Red zone: 10 or more"))]
+    key.append(Line2D([], [], color=t["ink2"], lw=1.0, ls=DOTTED, label=f"Expected: {EXPECTED_EXCEPTIONS}"))
+    plain, filtered = ex.iloc[:, 0], ex.iloc[:, 1]
+    title = (f"Filtering volatility keeps the VaR model out of the red zone, even in {plain.idxmax()}"
+             if (filtered < 10).all() and (plain >= 10).any() else "Exceptions of the one-day 99% VaR by year")
+    compose(fig, axes, t, title,
+            "Days in each year when a book of USD, GBP, JPY and CHF against the euro lost more than its one-day 99% VaR,\n"
+            "with the zones of the Basel traffic-light test", d["source"].split(";")[0], key=key, wspace=0.35)
     return fig
 
 
 def yield_forecasts(t, d):
-    fig, axes = new_figure(t, ncols=2, sharey=True)
-    fig.subplots_adjust(right=0.97, bottom=0.2, top=0.74, wspace=0.08)
+    fig, axes = canvas(5.0, 2)
+    names = list(next(iter(d["ratios"].values())).columns)
+    tables = d["ratios"].values()
+    lo, hi = 0.93 * min(x.to_numpy().min() for x in tables), 1.08 * max(x.to_numpy().max() for x in tables)
     for ax, (regime, table) in zip(axes, d["ratios"].items()):
-        x = np.log(table.index.to_numpy(dtype=float))
-        for k, col in enumerate(table.columns):
-            ax.plot(x, table[col].to_numpy(), color=t["series"][k], lw=2, marker="o", ms=4, label=col)
-        ax.axhline(1.0, color=t["ink2"], lw=1)
+        ax.axhspan(lo, 1.0, color=t["neutral"], lw=0, zorder=0)
+        ax.axhline(1.0, color=t["ink2"], lw=1.1, ls=DOTTED, zorder=2)
+        for color, name in zip(t["series"], names):
+            ax.plot(table.index, table[name], color=color, lw=2.2, marker="o", ms=5.5, mec=t["surface"], mew=1.2, zorder=3)
+        ax.set_xscale("log")
         ax.set_yscale("log")
-        ax.set_yticks([0.5, 0.75, 1, 1.5, 2, 3, 4, 6], ["0.5", "0.75", "1", "1.5", "2", "3", "4", "6"])
+        ax.set_xticks([0.25, 1, 2, 5, 10, 30], ["3m", "1y", "2y", "5y", "10y", "30y"])
+        ax.set_yticks([0.75, 1, 1.5, 2, 3, 4, 6], ["0.75", "1", "1.5", "2", "3", "4", "6"])
         ax.minorticks_off()
-        shown = [0.25, 1, 2, 5, 10, 30]
-        ax.set_xticks(np.log(shown), ["3m", "1y", "2y", "5y", "10y", "30y"])
-        ax.set_title(regime, fontsize=10, color=t["ink2"], loc="left")
-        ax.set_xlabel("maturity")
-    axes[0].set_ylabel("RMSE relative to random walk")
-    axes[0].annotate("random walk = 1", (np.log(30), 1.0), xytext=(0, -4), textcoords="offset points", ha="right", va="top",
-                     fontsize=8, color=t["ink2"])
-    axes[1].legend(loc="upper right")
-    header(fig, t, "Nelson-Siegel forecasts beat no change only in the 2022-2025 rate cycle",
-           "12-month-ahead forecast error of three dynamic Nelson-Siegel models relative to no change, out of sample",
-           d["source"] + "; month-end zero rates, recursive estimation")
-    fig.texts[-1].set_y(0.015)
+        ax.set_ylim(lo, hi)
+        years, description = regime.split(": ")
+        panel_title(ax, t, years.replace("-", DASH), description[0].upper() + description[1:])
+    axes[1].tick_params(labelleft=False)
+    axes[0].annotate("Better than no change", (0.25, 1.0), xytext=(0, -7), textcoords="offset points", ha="left", va="top",
+                     fontsize=9, color=t["muted"])
+    key = [Line2D([], [], color=c, lw=2.2, marker="o", ms=5.5, label=n) for c, n in zip(t["series"], names)]
+    key.append(Line2D([], [], color=t["ink2"], lw=1.1, ls=DOTTED, label="No change"))
+    compose(fig, axes, t, f"Nelson-Siegel forecasts beat no change only in the 2022{DASH}2025 rate cycle",
+            "Root mean squared error of 12-month-ahead forecasts of euro area zero rates, by maturity, relative to assuming no change\n"
+            "(out of sample, logarithmic scale)",
+            d["source"] + "; month-end rates, recursive estimation", key=key, wspace=0.35)
     return fig
 
 
 def irrbb_hedging(t, d):
     table = d["eve"]
-    fig, ax = new_figure(t, height=5.0)
-    fig.subplots_adjust(right=0.97, bottom=0.14, top=0.74)
-    groups = list(table.index)
-    x = np.arange(len(groups)) + np.r_[np.zeros(len(groups) - 1), 0.5]
-    width = 0.19
-    for k, col in enumerate(table.columns):
-        ax.bar(x + (k - 1.5) * (width + 0.01), table[col].to_numpy(), width, color=t["series"][k], label=col)
-    ax.axhline(0, color=t["axis"], lw=1)
-    ax.axhline(-100 * banking_book.EVE_OUTLIER_THRESHOLD, color=t["ink2"], lw=1, ls=(0, (4, 3)))
-    ax.annotate("supervisory outlier threshold:\nEVE loss of 15% of Tier 1", (x[3] - 0.4, -100 * banking_book.EVE_OUTLIER_THRESHOLD),
-                xytext=(0, 4), textcoords="offset points", fontsize=8, color=t["ink2"], va="bottom")
-    ax.axvline(x[-1] - 0.75, color=t["grid"], lw=1)
-    ax.set_xticks(x, [g.replace("short rates", "short") for g in groups])
-    ax.set_ylabel("change in EVE, % of Tier 1")
-    ax.legend(loc="upper center", ncol=2, bbox_to_anchor=(0.45, 1.02), fontsize=8.5)
-    ax.set_ylim(min(table.to_numpy().min() * 1.1, -60), table.to_numpy().max() * 1.35)
-    robust = table.columns[-1]
-    header(fig, t, "Interest rate risk under supervisory and historical scenarios",
-           f"Stylised euro area bank, curve of {d['base_date']:%d %B %Y}: change in economic value of equity by BCBS scenario\n"
-           "and in the worst historical 12-month move of the curve since 2004",
-           d["source"] + f"; swap hedges from minimax linear programmes (robust hedge: worst loss {-table[robust].min():.1f}% of Tier 1)")
-    fig.texts[-1].set_y(0.015)
+    limit = -100 * banking_book.EVE_OUTLIER_THRESHOLD
+    fig, axes = canvas(5.2, table.shape[1])
+    rows = np.r_[np.arange(len(table) - 1, 0, -1), -0.4]                          # the historical year is set apart
+    within, breach = t["series"][0], t["negative"]
+    lo, hi = table.to_numpy().min(), table.to_numpy().max()
+    for ax, (name, values) in zip(axes, table.items()):
+        ax.barh(rows, values, 0.62, color=[breach if v < limit else within for v in values], zorder=3)
+        ax.axvline(0, color=t["axis"], lw=0.9, zorder=4)
+        ax.axvline(limit, color=t["ink2"], lw=1.0, ls=DOTTED, zorder=2)
+        for y, v in zip(rows, values):
+            ax.annotate(signed(v, 0), (v, y), xytext=(4 if v >= 0 else -4, 0), textcoords="offset points",
+                        ha="left" if v >= 0 else "right", va="center", fontsize=9, color=t["ink2"], zorder=5,
+                        bbox=dict(facecolor=t["surface"], edgecolor="none", pad=0.8))
+        ax.set_xlim(lo - 0.24 * (hi - lo), hi + 0.17 * (hi - lo))
+        ax.set_ylim(rows.min() - 0.55, rows.max() + 0.55)
+        ax.set_yticks(rows, [EVE_LABELS.get(s, s[0].upper() + s[1:]) for s in table.index])
+        ax.tick_params(labelbottom=False, labelleft=ax is axes[0])                 # every bar carries its value
+        ax.grid(False)
+        ax.spines["bottom"].set_visible(False)
+        hedge, _, fitted = name.partition(", ")
+        panel_title(ax, t, hedge, fitted or "No swaps")
+    key = [Patch(facecolor=within, edgecolor="none", label="Within the limit"),
+           Patch(facecolor=breach, edgecolor="none", label="Beyond the limit"),
+           Line2D([], [], color=t["ink2"], lw=1.0, ls=DOTTED, label=f"Supervisory limit: a loss of {-limit:.0f}%")]
+    robust = (table.iloc[:, -1] >= limit).all() and not (table.iloc[:, :-1] >= limit).all().any()
+    compose(fig, axes, t, "Only the hedge fitted to history as well keeps every loss within the limit" if robust else
+            "Interest rate risk under supervisory and historical scenarios",
+            "Change in the economic value of equity of a stylised euro area bank, % of Tier 1 capital, in the six Basel Committee\n"
+            f"scenarios and in the worst 12-month move of the curve since 2004 (curve of {d['base_date']:%-d %B %Y})",
+            d["source"] + "; swap hedges from minimax linear programmes", key=key, wspace=0.22)
     return fig
 
 
@@ -266,8 +304,7 @@ def main(argv=None):
     parser.add_argument("--synthetic", action="store_true", help="use simulated rates (offline)")
     parser.add_argument("--only", nargs="*", choices=list(FIGURES), help="draw only these figures")
     args = parser.parse_args(argv)
-    import matplotlib
-    matplotlib.use("Agg")
+    plt.switch_backend("Agg")
     names = args.only or list(FIGURES)
     inputs = {key: LOADERS[key](official=not args.synthetic) for key in {FIGURES[n][1] for n in names}}
     for name in names:

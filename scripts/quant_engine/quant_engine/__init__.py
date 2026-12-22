@@ -1,10 +1,11 @@
 """C++-accelerated option pricing and market risk tools.
 
 The compiled extension ``quant_engine._core`` contains the numerical engines
-(Black-Scholes, Heston Fourier and Monte Carlo pricing, Crank-Nicolson finite
-differences and GARCH estimation). The Python modules provide reference
-implementations used for validation, data loaders for official sources and
-statistical backtests.
+(Black-Scholes, Crank-Nicolson finite differences, Heston Fourier and Monte
+Carlo pricing, hedging simulation, GARCH estimation and the Kalman filter of the
+dynamic Nelson-Siegel model). The Python modules provide reference
+implementations used for validation, data loaders for official sources,
+statistical backtests and the banking-book analysis.
 """
 
 __version__ = "0.1.0"

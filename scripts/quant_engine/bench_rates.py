@@ -8,7 +8,7 @@ from timeit import repeat
 
 import numpy as np
 
-from quant_engine import data, synthetic, term_structure
+from quant_engine import data, irrbb, synthetic
 from quant_engine.banking_book import BankBook
 from quant_engine.curves import SvenssonCurve
 from quant_engine.forward_options import shifted_black76_price
@@ -28,11 +28,11 @@ def benchmark_eve(official: bool) -> None:
     def rowwise():
         t, amounts = book.cashflows(curve.zero_rate, swaps)(None)
         base = curve.zero_rate(t)
-        reference = term_structure.present_value(t, amounts, base)
+        reference = irrbb.present_value(t, amounts, base)
         rates = np.array([SvenssonCurve.from_series(row).zero_rate(t) for _, row in monthly.iterrows()])
         shifts = rates[lag:] - rates[:-lag]
         return np.array([
-            term_structure.present_value(t, amounts, np.maximum(base + shock, term_structure.eba_floor(t, base)))
+            irrbb.present_value(t, amounts, np.maximum(base + shock, irrbb.eba_floor(t, base)))
             - reference
             for shock in shifts
         ])

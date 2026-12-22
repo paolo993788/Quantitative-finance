@@ -128,20 +128,34 @@ PYBIND11_MODULE(_core, m) {
         [](double S, const DoubleArray& strikes, const DoubleArray& maturities, const DoubleArray& rates, double q,
            double v0, double kappa, double theta, double sigma, double rho, const std::string& option_type) {
             const auto K = to_vector(strikes), T = to_vector(maturities), r = to_vector(rates);
-            if (T.size() != K.size() || r.size() != K.size())
-                throw py::value_error("strikes, maturities and rates must have the same length");
-            const qe::HestonParams p = heston_params(v0, kappa, theta, sigma, rho);
             const bool is_call = parse_option_type(option_type);
-            std::vector<double> out(K.size());
+            qe::HestonPrices res;
             {
                 py::gil_scoped_release release;
-                for (std::size_t i = 0; i < K.size(); ++i) out[i] = qe::heston_price(S, K[i], T[i], r[i], q, p, is_call);
+                res = qe::heston_prices(S, K, T, r, q, {v0, kappa, theta, sigma, rho}, is_call);
             }
-            return to_array(out);
+            return to_array(res.price);
         },
         py::arg("S"), py::arg("strikes"), py::arg("maturities"), py::arg("rates"), py::arg("q"), py::arg("v0"),
         py::arg("kappa"), py::arg("theta"), py::arg("sigma"), py::arg("rho"), py::arg("option_type") = "call",
-        "Heston European option prices by Fourier inversion (vectorised over strikes and maturities).");
+        "Heston European option prices by Fourier inversion; options with the same maturity and rate share the integration.");
+
+    m.def(
+        "heston_price_gradient",
+        [](double S, const DoubleArray& strikes, const DoubleArray& maturities, const DoubleArray& rates, double q,
+           double v0, double kappa, double theta, double sigma, double rho, const std::string& option_type) {
+            const auto K = to_vector(strikes), T = to_vector(maturities), r = to_vector(rates);
+            const bool is_call = parse_option_type(option_type);
+            qe::HestonPrices res;
+            {
+                py::gil_scoped_release release;
+                res = qe::heston_prices(S, K, T, r, q, {v0, kappa, theta, sigma, rho}, is_call, true);
+            }
+            return py::make_tuple(to_array(res.price), to_matrix(res.gradient, K.size(), 5));
+        },
+        py::arg("S"), py::arg("strikes"), py::arg("maturities"), py::arg("rates"), py::arg("q"), py::arg("v0"),
+        py::arg("kappa"), py::arg("theta"), py::arg("sigma"), py::arg("rho"), py::arg("option_type") = "call",
+        "Heston prices and their derivatives with respect to (v0, kappa, theta, sigma, rho), one row per option.");
 
     m.def(
         "heston_cf",
@@ -187,13 +201,16 @@ PYBIND11_MODULE(_core, m) {
     m.def(
         "bs_finite_difference",
         [](double S, double K, double T, double r, double q, double sigma, const std::string& option_type,
-           bool american, int n_space, int n_time, double n_sd, int rannacher_steps, double omega) {
+           bool american, int n_space, int n_time, double n_sd, int rannacher_steps, const std::string& solver,
+           double omega) {
             const bool is_call = parse_option_type(option_type);
+            if (solver != "policy" && solver != "psor") throw py::value_error("solver must be 'policy' or 'psor'");
+            const auto method = solver == "policy" ? qe::AmericanSolver::PolicyIteration : qe::AmericanSolver::Psor;
             qe::FdResult res;
             {
                 py::gil_scoped_release release;
                 res = qe::bs_finite_difference(S, K, T, r, q, sigma, is_call, american, n_space, n_time, n_sd,
-                                               rannacher_steps, omega);
+                                               rannacher_steps, method, omega);
             }
             py::dict d;
             d["price"] = res.price;
@@ -203,13 +220,15 @@ PYBIND11_MODULE(_core, m) {
             d["values"] = to_array(res.values);
             d["tau_grid"] = to_array(res.tau_grid);
             d["exercise_boundary"] = to_array(res.exercise_boundary);
-            d["psor_iterations"] = res.psor_iterations;
+            d["iterations"] = res.iterations;
             return d;
         },
         py::arg("S"), py::arg("K"), py::arg("T"), py::arg("r"), py::arg("q"), py::arg("sigma"),
         py::arg("option_type") = "put", py::arg("american") = false, py::arg("n_space") = 400,
-        py::arg("n_time") = 400, py::arg("n_sd") = 5.0, py::arg("rannacher_steps") = 2, py::arg("omega") = 1.2,
-        "Crank-Nicolson (Rannacher start, PSOR for American exercise) Black-Scholes solver.");
+        py::arg("n_time") = 400, py::arg("n_sd") = 5.0, py::arg("rannacher_steps") = 2, py::arg("solver") = "policy",
+        py::arg("omega") = 1.2,
+        "Crank-Nicolson Black-Scholes solver with a Rannacher start. American exercise is solved by policy iteration, or "
+        "by PSOR with relaxation parameter omega (solver='psor').");
 
     // ------------------------------------------------------------------ GARCH
     m.def(
@@ -229,13 +248,15 @@ PYBIND11_MODULE(_core, m) {
 
     m.def(
         "garch_fit",
-        [](const DoubleArray& returns, const std::string& model, const std::string& dist) {
+        [](const DoubleArray& returns, const std::string& model, const std::string& dist, const std::string& method) {
             const auto r = to_vector(returns);
             const qe::GarchSpec spec = garch_spec(model, dist);
+            if (method != "bfgs" && method != "nelder-mead") throw py::value_error("method must be 'bfgs' or 'nelder-mead'");
             qe::GarchFit fit;
             {
                 py::gil_scoped_release release;
-                fit = qe::garch_fit(r.data(), r.size(), spec);
+                fit = method == "bfgs" ? qe::garch_fit(r.data(), r.size(), spec)
+                                       : qe::garch_fit_nelder_mead(r.data(), r.size(), spec);
             }
             py::dict d = garch_params_dict(fit.params);
             d["nll"] = fit.nll;
@@ -243,8 +264,24 @@ PYBIND11_MODULE(_core, m) {
             d["converged"] = fit.converged;
             return d;
         },
-        py::arg("returns"), py::arg("model") = "gjr", py::arg("dist") = "t",
-        "Maximum-likelihood fit of GARCH(1,1) or GJR-GARCH(1,1) with Nelder-Mead.");
+        py::arg("returns"), py::arg("model") = "gjr", py::arg("dist") = "t", py::arg("method") = "bfgs",
+        "Maximum-likelihood fit of GARCH(1,1) or GJR-GARCH(1,1): BFGS with the exact gradient from several starting points, "
+        "or Nelder-Mead.");
+
+    m.def(
+        "garch_nll_gradient",
+        [](const DoubleArray& returns, double mu, double omega, double alpha, double gamma, double beta, double nu,
+           const std::string& model, const std::string& dist) {
+            const auto r = to_vector(returns);
+            std::vector<double> gradient(6);
+            qe::GarchWorkspace workspace;
+            const double nll = qe::garch_nll_gradient(r.data(), r.size(), garch_params_from(mu, omega, alpha, gamma, beta, nu),
+                                                      garch_spec(model, dist), gradient.data(), workspace);
+            return py::make_tuple(nll, to_array(gradient));
+        },
+        py::arg("returns"), py::arg("mu"), py::arg("omega"), py::arg("alpha"), py::arg("gamma"), py::arg("beta"),
+        py::arg("nu"), py::arg("model") = "gjr", py::arg("dist") = "t",
+        "Negative log-likelihood and its derivatives with respect to (mu, omega, alpha, gamma, beta, nu).");
 
     m.def(
         "garch_rolling_forecast",
@@ -359,4 +396,33 @@ PYBIND11_MODULE(_core, m) {
         py::arg("yields"), py::arg("maturities"), py::arg("lam"), py::arg("mu"), py::arg("A"), py::arg("Q"), py::arg("h"),
         py::arg("P0"), py::arg("keep_states") = false,
         "Kalman filter and Gaussian log-likelihood of the dynamic Nelson-Siegel state-space model.");
+
+    m.def(
+        "dns_score",
+        [](const DoubleArray& yields, const DoubleArray& maturities, double lam, const DoubleArray& mu, const DoubleArray& A,
+           const DoubleArray& Q, const DoubleArray& h, const DoubleArray& P0) {
+            if (yields.ndim() != 2) throw py::value_error("yields must be a 2-D array (dates x maturities)");
+            const std::size_t T = static_cast<std::size_t>(yields.shape(0)), n = static_cast<std::size_t>(yields.shape(1));
+            const auto y = to_vector(yields), mat = to_vector(maturities), m_ = to_vector(mu), a = to_vector(A), q = to_vector(Q),
+                       hh = to_vector(h), p0 = to_vector(P0);
+            qe::DnsScore r;
+            {
+                py::gil_scoped_release release;
+                r = qe::dns_score(y, T, n, mat, lam, m_, a, q, hh, p0);
+            }
+            const auto matrix = [](const std::array<double, 9>& x) { return to_matrix({x.begin(), x.end()}, 3, 3); };
+            py::dict d;
+            d["loglik"] = r.loglik;
+            d["lam"] = r.lam;
+            d["mu"] = to_array({r.mu.begin(), r.mu.end()});
+            d["A"] = matrix(r.A);
+            d["Q"] = matrix(r.Q);
+            d["P0"] = matrix(r.P0);
+            d["log_h"] = to_array(r.log_h);
+            return d;
+        },
+        py::arg("yields"), py::arg("maturities"), py::arg("lam"), py::arg("mu"), py::arg("A"), py::arg("Q"), py::arg("h"),
+        py::arg("P0"),
+        "Log-likelihood of the dynamic Nelson-Siegel model and its derivatives with respect to lambda, mu, A, Q, P0 and "
+        "ln h (filter and smoother).");
 }

@@ -2,19 +2,21 @@
 
 [![CI](https://github.com/paolo993788/Quantitative-finance/actions/workflows/ci.yml/badge.svg)](https://github.com/paolo993788/Quantitative-finance/actions/workflows/ci.yml)
 
+<div align="justify">
+
 **Derivatives pricing, hedging, market-risk and interest-rate-risk analytics with a C++17 engine driven from Python notebooks, validated against published benchmarks and applied to official European Central Bank data.**
 
 The repository answers questions that a derivatives desk, a market-risk function, a bank's asset-liability committee or a corporate treasury actually face: how to price and hedge an option sold to a client, how much a hedged position can lose, whether a VaR model passes regulatory backtesting, how much capital a trading book requires under FRTB, whether the yield curve can be forecast, and which swap hedge keeps a bank's banking book within the supervisory limits. Numerically intensive parts (Monte Carlo, finite differences, Fourier integration, hundreds of maximum-likelihood fits, Kalman filtering) run in C++; analysis, validation and reporting stay in Python.
 
 ## Highlights
 
-| Area | What is done | Key result |
-| --- | --- | --- |
-| FX options desk (case study) | Price and delta-hedge a six-month EUR/USD option sold to an Italian exporter, with dynamics estimated on ECB data | A constant-volatility model understates the 97.5% ES of the hedged position by a factor of about 4 compared with filtered historical simulation; the quote is set by a cost-of-capital rule on the simulated tail |
-| Market risk and capital | One-day 99% VaR and 97.5% ES of a currency book on ECB reference rates, 1999-2025, with regulatory backtests and FRTB capital | Filtered historical simulation passes every test (1.12% exceptions, Z2 about 0); historical simulation fails (red zone in 2008); FRTB charge about 9% of the book versus 22% under Basel 2.5, stressed period April 2008 - March 2009 |
-| Yield curve and IRRBB (case study) | ECB AAA curve 2004-2025: PCA, dynamic Nelson-Siegel by two-step OLS and by Kalman-filter maximum likelihood in C++, recursive forecasts with Diebold-Mariano tests; EVE and NII of a stylised bank under the six BCBS scenarios with the EBA floor and outlier tests; minimax swap hedges by linear programming | No model beats the random walk over 2015-2025 (it wins in the negative-rate years, loses mildly in 2022-2025); the unhedged bank loses 46% of Tier 1 in the parallel-up scenario (limit 15%); a hedge fitted to the six scenarios alone fails on history (18.5% loss in the worst year), while one fitted to scenarios and history keeps the worst loss at 5.8% with two swaps |
-| Option pricing engines | Black-Scholes, Crank-Nicolson with PSOR for American options, Heston by Fourier inversion and QE Monte Carlo, calibration | Heston price matches the Fang-Oosterlee (2008) benchmark to 2e-8; second-order convergence of Crank-Nicolson; C++ Monte Carlo about 7x faster than vectorised NumPy |
-| Engineering | pybind11 extension, parallel and thread-independent random streams, NumPy reference implementations | Python tests with justified tolerances; 1,180 C++ checks built with warnings as errors and run under AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer; results identical for any number of threads; CI on every pull request, including an offline run of every Python notebook; pinned lock file; the C++ Kalman filter is about 100 times faster than NumPy |
+| Study | Main result |
+| :--- | :--- |
+| [FX option desk](notebooks/case_studies/fx_option_desk_hedging.ipynb) | On a six-month EUR/USD option sold to an Italian exporter and hedged daily, a constant-volatility model understates the 97.5% expected shortfall by a factor of about 4, compared with GARCH dynamics and historical shocks. The quote follows from the cost of capital on the simulated tail. |
+| [FX market risk and FRTB capital](notebooks/risk_measurement/fx_garch_var_backtesting.ipynb) | Filtered historical simulation passes every backtest of the one-day 99% VaR on ECB rates (1.12% exceptions). Plain historical simulation fails and ends 2008 in the red zone. The FRTB charge is about 9% of the book, against 22% under Basel 2.5. |
+| [Yield-curve dynamics and IRRBB](notebooks/risk_measurement/yield_curve_dynamics_and_irrbb.ipynb) | No dynamic Nelson-Siegel model beats the random walk over 2015-2025. The unhedged stylised bank loses 46% of Tier 1 when rates rise in parallel (limit 15%). Swaps fitted to the six supervisory scenarios alone still lose 18.5% in the worst historical year; two swaps fitted to scenarios and history keep every loss within 5.8%. |
+| [Heston pricing and calibration](notebooks/derivatives_pricing/heston_pricing_and_calibration.ipynb) | Heston prices match the Fang-Oosterlee (2008) benchmark to 2e-8 and arbitrary-precision integration to 1e-12, and Crank-Nicolson converges at second order. A calibration to 78 quotes takes about 15 ms and an American put on a 1,600 x 1,600 grid 12 ms. |
+| [Engines and tests](scripts/quant_engine/README.md) | Exact gradients for the GARCH, Heston and yield-curve estimations. Results are identical for any number of threads. Python tests compare the engines with independent implementations; 1,396 C++ checks run with warnings as errors and under AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer. CI also executes every Python notebook offline. |
 
 ## Charts
 
@@ -37,7 +39,7 @@ The FX pricing and hedging results are simulations calibrated to market inputs. 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/irrbb_hedging-dark.png">
-  <img alt="Change in economic value of equity of a stylised euro area bank, % of Tier 1, under the six BCBS scenarios and in the worst historical 12-month curve move: unhedged losses reach 46% in parallel up and 48% in the worst year; a pay-fixed hedge fitted to the six scenarios leaves 17% in the worst year and a pay-or-receive hedge fitted to the six scenarios leaves 18.5%, both beyond the 15% threshold; a hedge fitted to scenarios and history keeps every loss within 5.8%." src="docs/figures/irrbb_hedging-light.png">
+  <img alt="Change in economic value of equity of a stylised euro area bank, % of Tier 1, under the six BCBS scenarios and in the worst historical 12-month curve move: unhedged losses reach 46% in parallel up and 49% in the worst year; a pay-fixed hedge fitted to the six scenarios leaves 17% in the worst year and a pay-or-receive hedge fitted to the six scenarios leaves 18%, both beyond the 15% threshold; a hedge fitted to scenarios and history keeps every loss within 6%." src="docs/figures/irrbb_hedging-light.png">
 </picture>
 
 <picture>
@@ -52,7 +54,7 @@ The charts are drawn by `python -m quant_engine.readme_figures` with the same da
 ## Catalogue
 
 | Item | Business question | Data |
-| --- | --- | --- |
+| :--- | :--- | :--- |
 | [`scripts/quant_engine`](scripts/quant_engine/README.md) (library) | Reusable C++/Python engines for pricing, hedging simulation, GARCH risk models, backtests and regulatory capital | ECB, FRED loaders |
 | [FX option desk: pricing and hedging](notebooks/case_studies/fx_option_desk_hedging.ipynb) | Which volatility should the desk quote for a EUR call / USD put sold to an exporter, how should it hedge, and how large is the model risk? | ECB EUR/USD, ECB AAA curve, US Treasury bill (FRED) |
 | [FX market risk and FRTB capital](notebooks/risk_measurement/fx_garch_var_backtesting.ipynb) | Does a GARCH-based VaR/ES model pass regulatory backtests, and how much capital does the book need under FRTB and Basel 2.5? | ECB reference rates for USD, GBP, JPY, CHF |
@@ -76,13 +78,13 @@ flowchart TD
 ```
 
 | Component | Source | Responsibility |
-| --- | --- | --- |
+| :--- | :--- | :--- |
 | Data and curves | [`data.py`](scripts/quant_engine/quant_engine/data.py), [`curves.py`](scripts/quant_engine/quant_engine/curves.py), [`term_structure.py`](scripts/quant_engine/quant_engine/term_structure.py) | Market data, discount curves and yield-curve estimation. |
-| Derivatives | [`black_scholes.py`](scripts/quant_engine/quant_engine/black_scholes.py), [`heston.py`](scripts/quant_engine/quant_engine/heston.py), [`hedging.py`](scripts/quant_engine/quant_engine/hedging.py) | Option valuation and hedge simulation. |
-| Financial risk | [`garch.py`](scripts/quant_engine/quant_engine/garch.py), [`risk.py`](scripts/quant_engine/quant_engine/risk.py), [`banking_book.py`](scripts/quant_engine/quant_engine/banking_book.py) | Volatility, market risk and banking-book interest-rate risk. |
+| Derivatives | [`black_scholes.py`](scripts/quant_engine/quant_engine/black_scholes.py), [`heston.py`](scripts/quant_engine/quant_engine/heston.py), [`forward_options.py`](scripts/quant_engine/quant_engine/forward_options.py), [`sabr.py`](scripts/quant_engine/quant_engine/sabr.py), [`hedging.py`](scripts/quant_engine/quant_engine/hedging.py) | Option valuation, interest-rate smiles and hedge simulation. |
+| Financial risk | [`garch.py`](scripts/quant_engine/quant_engine/garch.py), [`risk.py`](scripts/quant_engine/quant_engine/risk.py), [`irrbb.py`](scripts/quant_engine/quant_engine/irrbb.py), [`banking_book.py`](scripts/quant_engine/quant_engine/banking_book.py) | Volatility, market risk and banking-book interest-rate risk. |
 | Numerical core | [C++ source](scripts/quant_engine/cpp/) | Numerical kernels and native bindings. |
 | Visualisation | [`figstyle.py`](scripts/quant_engine/quant_engine/figstyle.py), [`readme_figures.py`](scripts/quant_engine/quant_engine/readme_figures.py) | Figure styling and reproducible research outputs. |
-| Validation suite | [Python tests](tests/quant_engine/), [C++ tests](scripts/quant_engine/cpp/tests/) | Numerical and implementation checks. |
+| Validation suite | [Python tests](tests/quant_engine/), [C++ tests](scripts/quant_engine/cpp/tests/), [benchmarks](scripts/quant_engine/cpp/bench/) | Numerical and implementation checks, timings. |
 
 Implementation and installation details: [package documentation](scripts/quant_engine/README.md).
 
@@ -98,11 +100,11 @@ python -m pip install -e scripts/quant_engine
 python -m pytest tests/quant_engine
 ```
 
-For the exact versions used by CI, install `scripts/quant_engine/requirements-lock.txt` instead of `requirements.txt`. The standalone C++ tests and sanitizer builds are described in the [library README](scripts/quant_engine/README.md#c-unit-tests-and-sanitizers).
+For the exact versions used by CI, install `scripts/quant_engine/requirements-lock.txt` instead of `requirements.txt`. The standalone C++ tests and sanitizer builds are described in the [library README](scripts/quant_engine/README.md#c-unit-tests-and-sanitizers), with the [timings of the engines](scripts/quant_engine/README.md#performance).
 
 Open a notebook in Visual Studio Code (extensions *Python*, *Jupyter* and *C/C++*) and select the `.venv` environment as kernel. Official data are downloaded and cached on first use; set `QUANT_ENGINE_DATA_MODE=synthetic` to work offline. Details, methods and the full validation table are in the [project README](scripts/quant_engine/README.md).
 
-The notebooks are stored with the outputs of a full run on official data (September 2026), so tables and charts can be read directly on GitHub. The R notebooks in [`notebooks/r_crosschecks/`](notebooks/r_crosschecks/README.md) recompute the main results with independent R packages; they need R 4.2 or later: run `Rscript notebooks/r_crosschecks/install_packages.R` once and select the **R** kernel.
+The notebooks are stored with the outputs of a full run on official data (December 2026), so tables and charts can be read directly on GitHub. The R notebooks in [`notebooks/r_crosschecks/`](notebooks/r_crosschecks/README.md) recompute the main results with independent R packages; they need R 4.2 or later: run `Rscript notebooks/r_crosschecks/install_packages.R` once and select the **R** kernel.
 
 ## Repository layout
 
@@ -111,14 +113,14 @@ The notebooks are stored with the outputs of a full run on official data (Septem
 ├── scripts/quant_engine/   C++ engine (cpp/), Python package, build and dependency files
 ├── notebooks/              case_studies/, derivatives_pricing/, risk_measurement/, r_crosschecks/ (R)
 ├── tests/quant_engine/     validation suite (pytest)
-├── docs/                   project README template and publishing workflow
+├── docs/                   figure guide, README charts, project README template and publishing workflow
 ├── data/                   download cache (ignored by Git) and small examples
 └── outputs/                generated figures and tables (ignored by Git)
 ```
 
 ## Roadmap
 
-Arbitrage-free Nelson-Siegel and shadow-rate term-structure models; behavioural deposit models estimated on ECB MFI interest-rate statistics; SABR and local volatility calibration to FX and equity smiles; jump-diffusion and Lévy models; LSTM volatility forecasts benchmarked against GARCH; deep hedging with transaction costs; CVA for the FX option case study.
+Arbitrage-free Nelson-Siegel and shadow-rate term-structure models; behavioural deposit models estimated on ECB MFI interest-rate statistics; SABR surfaces across expiries and local volatility for FX and equity smiles; jump-diffusion and Lévy models; LSTM volatility forecasts benchmarked against GARCH; deep hedging with transaction costs; CVA for the FX option case study.
 
 ## Conventions
 
@@ -140,3 +142,5 @@ Research and educational code. Results depend on the stated assumptions and are 
 ## License
 
 Released under the [MIT License](LICENSE).
+
+</div>

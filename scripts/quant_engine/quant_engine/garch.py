@@ -1,9 +1,9 @@
 """GARCH(1,1) and GJR-GARCH(1,1) estimation and forecasting.
 
-The C++ engine performs maximum-likelihood estimation (Nelder-Mead) and the
-rolling out-of-sample forecasts. Constraints: omega > 0, alpha >= 0,
-beta >= 0, alpha + gamma >= 0 (gamma may be negative) and
-alpha + gamma / 2 + beta < 1; this module adds a pure Python reference
+The C++ engine performs maximum-likelihood estimation (BFGS with the exact
+gradient, Nelder-Mead as a check) and the rolling out-of-sample forecasts.
+Constraints: omega, alpha, beta and alpha + gamma > 0 (gamma may be negative)
+and alpha + gamma / 2 + beta < 1. This module adds a pure Python reference
 likelihood, a SciPy-based reference estimator, standard errors and the news
 impact curve. Returns are expected in percent (100 x log-returns), which keeps
 the optimisation well scaled.
@@ -135,11 +135,12 @@ def _numerical_std_errors(returns, params: dict, model: str, dist: str) -> dict:
     return dict(zip(names, se))
 
 
-def fit(returns, model="gjr", dist="t", std_errors=True) -> GarchResult:
-    """Maximum-likelihood fit with the C++ Nelder-Mead estimator."""
+def fit(returns, model="gjr", dist="t", std_errors=True, method="bfgs") -> GarchResult:
+    """Maximum-likelihood fit in C++: BFGS with the exact gradient from several starting points, or Nelder-Mead
+    (`method="nelder-mead"`), which is slower and can stop at a local optimum."""
     core = require_cpp()
     r = np.asarray(returns, dtype=float)
-    res = core.garch_fit(r, model, dist)
+    res = core.garch_fit(r, model, dist, method)
     params = {n: res[n] for n in PARAM_NAMES}
     se = _numerical_std_errors(r, params, model, dist) if std_errors else {}
     return GarchResult(model, dist, params, se, -res["nll"], len(r), bool(res["converged"]))

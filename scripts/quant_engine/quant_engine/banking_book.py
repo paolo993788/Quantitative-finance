@@ -25,10 +25,10 @@ import numpy as np
 import pandas as pd
 from scipy import optimize
 
-from . import term_structure as ts
+from . import irrbb
 from .curves import _svensson_zero_rates
 
-SCENARIOS = list(ts.bcbs_scenarios([1.0]))
+SCENARIOS = list(irrbb.bcbs_scenarios([1.0]))
 PREPAYMENT_MULTIPLIERS = {None: 1.0, "parallel up": 0.8, "parallel down": 1.2, "steepener": 0.8,
                           "flattener": 1.2, "short rates up": 1.0, "short rates down": 1.0}
 OVERNIGHT = 1.0 / 365.0
@@ -41,7 +41,7 @@ def floored_shock(zero_rate, scenario: str):
     def shock(t):
         t = np.asarray(t, dtype=float)
         base = np.asarray(zero_rate(np.maximum(t, OVERNIGHT)), dtype=float)
-        return np.maximum(base + ts.bcbs_scenarios(t)[scenario], ts.eba_floor(t, base)) - base
+        return np.maximum(base + irrbb.bcbs_scenarios(t)[scenario], irrbb.eba_floor(t, base)) - base
     return shock
 
 
@@ -92,15 +92,15 @@ class BankBook:
         """Cash flows (times, amounts; assets positive) of each position in a scenario (None = base)."""
         grow = float(np.exp(zero_rate(np.array([self.reset]))[0] * self.reset))   # floating notes worth par today
         cpr = min(self.cpr * PREPAYMENT_MULTIPLIERS[scenario], 1.0)
-        mortgage_t, mortgage_a, _ = ts.mortgage_cashflows(self.mortgages, self.mortgage_rate, self.mortgage_years, cpr)
-        deposit_t, deposit_a = ts.non_maturity_deposit_cashflows(self.deposits, self.core_share, self.core_years)
-        term_t, term_a = ts.bullet_cashflows(self.term_deposits, self.term_rate, self.term_years)
-        senior_t, senior_a = ts.bullet_cashflows(self.senior_bonds, self.senior_coupon, self.senior_years)
+        mortgage_t, mortgage_a, _ = irrbb.mortgage_cashflows(self.mortgages, self.mortgage_rate, self.mortgage_years, cpr)
+        deposit_t, deposit_a = irrbb.non_maturity_deposit_cashflows(self.deposits, self.core_share, self.core_years)
+        term_t, term_a = irrbb.bullet_cashflows(self.term_deposits, self.term_rate, self.term_years)
+        senior_t, senior_a = irrbb.bullet_cashflows(self.senior_bonds, self.senior_coupon, self.senior_years)
         out = {
             "cash and reserves": (np.array([OVERNIGHT]), np.array([self.cash])),
             "floating corporate loans": (np.array([self.reset]), np.array([self.floating_loans * grow])),
             "fixed-rate mortgages": (mortgage_t, mortgage_a),
-            "government bonds": ts.bullet_cashflows(self.bonds, self.bond_coupon, self.bond_years),
+            "government bonds": irrbb.bullet_cashflows(self.bonds, self.bond_coupon, self.bond_years),
             "non-maturity deposits": (deposit_t, -deposit_a),
             "term deposits": (term_t, -term_a),
             "senior bonds": (senior_t, -senior_a),
@@ -108,9 +108,9 @@ class BankBook:
         }
         for notional, years in swaps:   # positive notional: pay fixed; negative: receive fixed
             if notional:
-                rate = ts.par_swap_rate(zero_rate, years)
+                rate = irrbb.par_swap_rate(zero_rate, years)
                 side = "payer" if notional > 0 else "receiver"
-                out[f"{side} swap {years:g}y"] = ts.payer_swap_cashflows(notional, rate, years, zero_rate, self.reset)
+                out[f"{side} swap {years:g}y"] = irrbb.payer_swap_cashflows(notional, rate, years, zero_rate, self.reset)
         return out
 
     def cashflows(self, zero_rate, swaps=(), keys=None):
@@ -122,17 +122,17 @@ class BankBook:
 
     def delta_eve(self, zero_rate, swaps=(), by_position: bool = False, floor: bool = True):
         if not by_position:
-            return ts.delta_eve_book(self.cashflows(zero_rate, swaps), zero_rate, SCENARIOS, floor)
+            return irrbb.delta_eve_book(self.cashflows(zero_rate, swaps), zero_rate, SCENARIOS, floor)
         keys = list(self.positions(zero_rate, None, swaps))
-        return pd.DataFrame({k: ts.delta_eve_book(self.cashflows(zero_rate, swaps, [k]), zero_rate, SCENARIOS, floor)
+        return pd.DataFrame({k: irrbb.delta_eve_book(self.cashflows(zero_rate, swaps, [k]), zero_rate, SCENARIOS, floor)
                              for k in keys}).T
 
     def repricing(self, scenario=None, swaps=()):
         """Repricing times and notionals (assets positive) for the NII gap: overnight and floating positions,
         principal repaid by mortgages and core deposits (reinvested or refinanced at new rates), floating legs."""
         cpr = min(self.cpr * PREPAYMENT_MULTIPLIERS[scenario], 1.0)
-        mortgage_t, _, mortgage_p = ts.mortgage_cashflows(self.mortgages, self.mortgage_rate, self.mortgage_years, cpr)
-        deposit_t, deposit_a = ts.non_maturity_deposit_cashflows(self.deposits, self.core_share, self.core_years)
+        mortgage_t, _, mortgage_p = irrbb.mortgage_cashflows(self.mortgages, self.mortgage_rate, self.mortgage_years, cpr)
+        deposit_t, deposit_a = irrbb.non_maturity_deposit_cashflows(self.deposits, self.core_share, self.core_years)
         times = [np.array([OVERNIGHT, self.reset, self.reset]), mortgage_t, deposit_t]
         amounts = [np.array([self.cash, self.floating_loans, -self.central_bank_funding]), mortgage_p, -deposit_a]
         for notional, years in swaps:
@@ -141,7 +141,7 @@ class BankBook:
         return np.concatenate(times), np.concatenate(amounts)
 
     def delta_nii(self, zero_rate, swaps=(), scenarios=("parallel up", "parallel down"), horizon: float = 1.0) -> pd.Series:
-        return pd.Series({s: ts.delta_nii(*self.repricing(s, swaps), 1.0, floored_shock(zero_rate, s), horizon)
+        return pd.Series({s: irrbb.delta_nii(*self.repricing(s, swaps), 1.0, floored_shock(zero_rate, s), horizon)
                           for s in scenarios}, name="change in NII")
 
     def historical_eve_changes(self, zero_rate, svensson_monthly: pd.DataFrame, months: int = 12, swaps=()) -> pd.Series:
@@ -151,13 +151,13 @@ class BankBook:
             raise ValueError("months must be a positive number of observations")
         t, a = self.cashflows(zero_rate, swaps)(None)
         base = np.asarray(zero_rate(t), dtype=float)
-        pv0 = ts.present_value(t, a, base)
+        pv0 = irrbb.present_value(t, a, base)
         dates = svensson_monthly.index[months:]
         values = np.empty(len(dates), dtype=float)
         if len(dates):
             columns = ["BETA0", "BETA1", "BETA2", "BETA3", "TAU1", "TAU2"]
             coefficients = svensson_monthly[columns].to_numpy(dtype=float).T
-            floor = ts.eba_floor(t, base)
+            floor = irrbb.eba_floor(t, base)
             # Bound the temporary rate matrices as the number of scenarios grows.
             batch_size = max(1, 65_536 // t.size)
             for start in range(0, len(dates), batch_size):

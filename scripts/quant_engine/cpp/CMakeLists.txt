@@ -1,4 +1,4 @@
-# Standalone build of the header-only C++ engines: unit tests.
+# Standalone build of the header-only C++ engines: unit tests and micro-benchmarks.
 #
 # The Python extension is built by setup.py (pybind11); this project compiles the same headers without Python,
 # with strict warnings and optional sanitizers, so that the C++ code is checked on its own.
@@ -50,4 +50,8 @@ enable_testing()
 add_executable(core_tests tests/test_core.cpp)
 target_link_libraries(core_tests PRIVATE qe_engine)
 add_test(NAME core_tests COMMAND core_tests)
+
+add_executable(core_bench bench/bench_core.cpp)
+target_link_libraries(core_bench PRIVATE qe_engine)
+add_test(NAME core_bench_smoke COMMAND core_bench --quick)
 
