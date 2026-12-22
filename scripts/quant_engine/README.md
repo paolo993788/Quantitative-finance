@@ -132,7 +132,7 @@ Downloads are cached in `data/raw/ecb/` and `data/raw/fred/`, which Git ignores.
 
 **Heston** (`cpp/heston.hpp`): European calls are priced with a single Fourier integral (Lewis, 2001) and a Black-Scholes control variate (Andersen and Piterbarg, 2010),
 
-$$C = C_{BS}(w) - \frac{\sqrt{SK}\,e^{-(r+q)T/2}}{\pi}\int_0^\infty \mathrm{Re}\left[e^{iux}\left(\psi(u)-e^{-\frac{w}{2}\left(u^2+\frac14\right)}\right)\right]\frac{du}{u^2+\frac14},\qquad x=\ln(F/K),$$
+$$C = C_{BS}(w) - \frac{\sqrt{SK}\thinspace e^{-(r+q)T/2}}{\pi}\int_0^\infty \mathrm{Re}\left[e^{iux}\left(\psi(u)-e^{-\frac{w}{2}\left(u^2+\frac14\right)}\right)\right]\frac{du}{u^2+\frac14},\qquad x=\ln(F/K),$$
 
 where $\psi(u)=\mathrm{E}\left[(S_T/F)^{\frac12+iu}\right]$ is in the "little Heston trap" form of Albrecher et al. (2007) and $w$ is the expected integrated variance. Puts follow from put-call parity.
 
@@ -147,7 +147,7 @@ where $\psi(u)=\mathrm{E}\left[(S_T/F)^{\frac12+iu}\right]$ is in the "little He
 - **Local optima:** windows of daily returns can have several, so the fit starts from three points (moderate persistence, near-integrated variance, large short-lived reactions) and keeps the best. In 3,168 fits on rolling windows of the four currencies, a restarted Nelder-Mead simplex stops more than $10^{-3}$ below the highest log-likelihood found in 7.4% of the cases, this procedure in 0.2%. The simplex is kept as a fallback and as a check (`method="nelder-mead"`).
 - **Rolling forecasts:** the model is refitted every `refit_every` days on a moving window; fits run in parallel. Filtered historical simulation uses the empirical quantile (linear interpolation) of the standardised residuals of the window.
 
-**Backtests and capital** (`quant_engine/risk.py`): Kupiec proportion of failures, Christoffersen independence and conditional coverage, Basel traffic light, Acerbi-Szekely $Z_2$ for ES. FRTB internal-models charge from the 10-day 97.5% ES on overlapping returns calibrated to the worst 12-month window, $\max(\text{IMCC}_{t-1}, m_c\,\overline{\text{IMCC}}_{60})$ with $m_c$ from 1.5 (green zone) to 2.0 (red zone); Basel 2.5 charge from 99% VaR and stressed VaR with square-root-of-time scaling and multiplier 3 plus the traffic-light add-on.
+**Backtests and capital** (`quant_engine/risk.py`): Kupiec proportion of failures, Christoffersen independence and conditional coverage, Basel traffic light, Acerbi-Szekely $Z_2$ for ES. FRTB internal-models charge from the 10-day 97.5% ES on overlapping returns calibrated to the worst 12-month window, $\max(\text{IMCC} _ {t-1}, m_c\thinspace\overline{\text{IMCC}} _ {60})$ with $m_c$ from 1.5 (green zone) to 2.0 (red zone); Basel 2.5 charge from 99% VaR and stressed VaR with square-root-of-time scaling and multiplier 3 plus the traffic-light add-on.
 
 **Delta-hedging simulator** (`cpp/hedging.hpp`, `quant_engine/hedging.py`): the dealer sells a European option priced at one volatility and holds the Black-Scholes/Garman-Kohlhagen delta computed at another, rebalanced every $k$ steps; cash accrues at the domestic rate, the underlying position at the foreign rate (or dividend yield), each trade pays a proportional cost, and the payoff is settled at maturity. The underlying follows GBM, Heston (QE scheme) or GJR-GARCH with resampled standardised residuals (filtered historical simulation). Paths are shared across hedging policies (common random numbers) and blocks of 1,024 paths have their own random streams.
 
@@ -198,7 +198,7 @@ Run `python -m pytest tests/quant_engine` from the repository root. The main che
 | VaR/ES formulas | known normal quantiles, Student-t ES by numerical integration, $Z_2 \approx 0$ under the true model |
 | Capital helpers | FRTB and Basel 2.5 multiplier tables; stressed window located on data with a known stressed year; capital charge takes the larger of the two terms |
 | Unhedged option P&L equals premium minus discounted payoff, path by path | relative $10^{-12}$ |
-| Daily hedge at the true volatility: unbiased, standard deviation vs Kamal and Derman (1999) $\sqrt{\pi/4}\,\text{vega}\,\sigma/\sqrt{n}$ | mean within 4 standard errors; 10% (asymptotic formula) |
+| Daily hedge at the true volatility: unbiased, standard deviation vs Kamal and Derman (1999) $\sqrt{\pi/4}\thinspace\text{vega}\thinspace\sigma/\sqrt{n}$ | mean within 4 standard errors; 10% (asymptotic formula) |
 | Hedging error scales with the square root of the rebalancing interval | ratio within 10% of 2 when rebalancing every 4 days instead of daily |
 | Selling above the true volatility and hedging at the true volatility locks in the premium difference | 4 standard errors plus $2\times10^{-5}$ |
 | Transaction costs: P&L difference equals the reported costs path by path | relative $10^{-9}$ |
@@ -229,7 +229,7 @@ The notebooks repeat the main validations on the data used (for example the conv
 | Uniform, normal and gamma variates: range, mean, variance, 5% two-sided tail frequency | 4 standard errors |
 | `parallel_for`: same result for 1, 3 and 8 threads; an exception in a task is rethrown | exact |
 | Black-Scholes against Hull (10.4506; Example 15.6: 4.76 and 0.81) | half a unit in the last published digit |
-| Put-call parity, parity of the Greeks, Greeks as central differences of the price, no-arbitrage bounds, zero volatility and zero time | $10^{-12}S$; $10^{-6}$ (truncation $O(h^2)$) |
+| Put-call parity, parity of the Greeks, Greeks as central differences of the price, no-arbitrage bounds, zero volatility and zero time | $10^{-12}S$; $10^{-6}$ (second-order truncation error) |
 | Implied volatility: repricing on 90 cases, volatility where the vega exceeds $10^{-3}$, NaN outside the no-arbitrage bounds | $10^{-11}$; $10^{-7}$; exact |
 | Crank-Nicolson (400 x 400) price, delta and gamma vs closed form; error cut at least 16 times from 100 to 400 nodes | $10^{-4}$, $5\times10^{-5}$, $10^{-6}$ |
 | American put vs a Cox-Ross-Rubinstein tree (mean of 4,000 and 4,001 steps); value above the payoff; exercise boundary below the strike and monotone in maturity; American call without dividends equals the European | $2\times10^{-4}$; exact; $10^{-6}$ |

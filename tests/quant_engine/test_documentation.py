@@ -57,3 +57,27 @@ def test_formulas_have_single_backslashes():
     # A doubled backslash before a letter breaks the command: \\sigma prints a line break and "sigma".
     doubled = {str(path.relative_to(ROOT)) for path, text in _texts() if re.search(r"\$[^$]*\\\\[A-Za-z][^$]*\$", text)}
     assert not doubled, doubled
+
+
+def _opens_emphasis(text, i):
+    """Whether the underscore at position i can start an emphasis (CommonMark, section 6.2)."""
+    before, after = (c if c else " " for c in (text[i - 1:i], text[i + 1:i + 2]))
+    punctuation = {c: not (c.isalnum() or c.isspace()) for c in (before, after)}
+    if after.isspace() or (punctuation[after] and not (before.isspace() or punctuation[before])):
+        return False   # not left-flanking
+    right_flanking = not before.isspace() and (not punctuation[before] or punctuation[after])
+    return not right_flanking or punctuation[before]
+
+
+def test_formulas_survive_the_markdown_parser():
+    # GitHub parses the Markdown first: it drops a backslash before punctuation and reads * and _ as emphasis.
+    altered = []
+    for path, text in _texts():
+        if path.suffix != ".md":   # Jupyter protects the formulas of the notebooks
+            continue
+        text = re.sub(r"(?<!\$)`[^`\n]*`(?!\$)", "", text)
+        for formula in re.findall(r"\$\$.+?\$\$|(?<![\\\w$])\$(?=\S)[^$\n]+?(?<=\S)\$(?![\w$])", text, flags=re.S):
+            underscores = [i for i, c in enumerate(formula) if c == "_"]
+            if re.search(r"\\[^\w\s]|\*", formula) or any(_opens_emphasis(formula, i) for i in underscores):
+                altered.append(f"{path.relative_to(ROOT)}: {formula[:100]}")
+    assert not altered, altered
