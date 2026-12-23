@@ -3,36 +3,35 @@
 import numpy as np
 import pytest
 
-from quant_engine import black_scholes as ref
-from quant_engine import require_cpp
+from quant_engine.pricing import black_scholes
+from quant_engine.pricing.finite_difference import solve
 
-core = require_cpp()
+OPTION = (100, 100, 1, 0.05, 0.0, 0.2)  # spot, strike, years, rate, dividend yield, volatility
 
 
 @pytest.mark.parametrize("kind", ["call", "put"])
 def test_european_matches_closed_form(kind):
-    fd = core.bs_finite_difference(100, 100, 1, 0.05, 0.0, 0.2, kind, False, 1600, 1600)
-    exact = core.bs_price_greeks(100, 100, 1, 0.05, 0.0, 0.2, kind)
+    fd, price = solve(*OPTION, kind, nodes=1600), black_scholes.bs_price(*OPTION, kind)
+    greeks = black_scholes.bs_greeks(*OPTION, kind)
     # Observed spatial error at 1600 nodes is about 4e-5 (second order, see below).
-    assert fd["price"] == pytest.approx(exact["price"], abs=1e-4)
-    assert fd["delta"] == pytest.approx(exact["delta"], abs=1e-4)
-    assert fd["gamma"] == pytest.approx(exact["gamma"], abs=1e-4)
+    assert fd["price"] == pytest.approx(price, abs=1e-4)
+    assert fd["delta"] == pytest.approx(greeks["delta"], abs=1e-4)
+    assert fd["gamma"] == pytest.approx(greeks["gamma"], abs=1e-4)
 
 
 def test_second_order_convergence():
-    exact = core.bs_price_greeks(100, 100, 1, 0.05, 0.0, 0.2, "put")["price"]
-    errors = [abs(core.bs_finite_difference(100, 100, 1, 0.05, 0.0, 0.2, "put", False, m, m)["price"] - exact)
-              for m in (200, 400, 800)]
+    exact = black_scholes.bs_price(*OPTION, "put")
+    errors = [abs(solve(*OPTION, "put", nodes=n)["price"] - exact) for n in (200, 400, 800)]
     ratios = np.array(errors[:-1]) / np.array(errors[1:])
     assert np.all((ratios > 3.5) & (ratios < 4.5))  # error ~ C h^2 -> ratio 4
 
 
 def test_american_put_matches_binomial_tree():
-    fd = core.bs_finite_difference(100, 100, 1, 0.05, 0.0, 0.2, "put", True, 1600, 1600)
-    tree = ref.crr_price(100, 100, 1, 0.05, 0.0, 0.2, n_steps=20000, option_type="put", american=True)
+    fd = solve(*OPTION, "put", american=True, nodes=1600)
+    tree = black_scholes.crr_price(*OPTION, n_steps=20000, option_type="put", american=True)
     # Tree error O(1/n) ~ 1e-4 at n = 20000, grid error ~ 5e-5.
     assert fd["price"] == pytest.approx(tree, abs=5e-4)
-    european = core.bs_price_greeks(100, 100, 1, 0.05, 0.0, 0.2, "put")["price"]
+    european = black_scholes.bs_price(*OPTION, "put")
     assert fd["price"] > european + 0.4  # material early-exercise premium
     boundary = fd["exercise_boundary"]
     assert np.all(np.diff(boundary) <= 1e-9)  # critical price falls as maturity lengthens
@@ -40,23 +39,29 @@ def test_american_put_matches_binomial_tree():
 
 
 def test_critical_price_is_located_between_the_grid_nodes():
-    fine, coarse = (core.bs_finite_difference(100, 100, 1, 0.05, 0.0, 0.2, "put", True, n, 1600) for n in (12_800, 400))
-    error = np.abs(np.array(coarse["exercise_boundary"]) - fine["exercise_boundary"])[np.array(fine["tau_grid"]) > 0.1]
-    node = 80 * (coarse["spot_grid"][1] / coarse["spot_grid"][0] - 1)         # distance between nodes, 0.4 near the edge
+    fine, coarse = (
+        solve(*OPTION, "put", american=True, n_space=n, n_time=1600) for n in (12_800, 400)
+    )
+    error = np.abs(np.array(coarse["exercise_boundary"]) - fine["exercise_boundary"])
+    error = error[np.array(fine["tau_grid"]) > 0.1]
+    # Distance between two nodes of the grid near the boundary: about 0.4.
+    node = 80 * (coarse["spot_grid"][1] / coarse["spot_grid"][0] - 1)
     assert error.max() < 0.1 * node and error.mean() < 0.02 * node
 
 
 def test_policy_iteration_and_psor_solve_the_same_problem():
-    policy, psor = (core.bs_finite_difference(100, 100, 1, 0.05, 0.0, 0.2, "put", True, 400, 400, solver=solver)
-                    for solver in ("policy", "psor"))
-    assert policy["price"] == pytest.approx(psor["price"], abs=1e-7)   # PSOR stops at changes of 1e-12 K per sweep
+    policy, psor = (
+        solve(*OPTION, "put", american=True, solver=solver) for solver in ("policy", "psor")
+    )
+    # PSOR stops when a sweep changes the values by less than 1e-12 of the strike.
+    assert policy["price"] == pytest.approx(psor["price"], abs=1e-7)
     np.testing.assert_allclose(policy["exercise_boundary"], psor["exercise_boundary"], rtol=1e-6)
     assert policy["iterations"] < psor["iterations"] / 10
     with pytest.raises(ValueError):
-        core.bs_finite_difference(100, 100, 1, 0.05, 0.0, 0.2, "put", True, solver="newton")
+        solve(*OPTION, "put", american=True, solver="newton")
 
 
 def test_american_call_without_dividends_equals_european():
-    fd = core.bs_finite_difference(100, 110, 1, 0.04, 0.0, 0.25, "call", True, 1600, 1600)
-    exact = core.bs_price_greeks(100, 110, 1, 0.04, 0.0, 0.25, "call")["price"]
+    option = (100, 110, 1, 0.04, 0.0, 0.25, "call")
+    fd, exact = solve(*option, american=True, nodes=1600), black_scholes.bs_price(*option)
     assert fd["price"] == pytest.approx(exact, abs=1e-4)

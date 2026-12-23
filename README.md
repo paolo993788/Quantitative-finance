@@ -47,7 +47,7 @@ The FX pricing and hedging results are simulations calibrated to market inputs. 
   <img alt="Twelve-month forecast RMSE of three dynamic Nelson-Siegel models relative to the random walk, by maturity: in 2015-2021 the ratios range from 1.1 to 6, highest at short maturities; in 2022-2025 the VAR(1) and state-space models are between 0.78 and 1.0, while the direct AR(1) model stays above 1." src="docs/figures/yield_forecasts-light.png">
 </picture>
 
-The charts are drawn by `python -m quant_engine.readme_figures` with the same data, models and seeds as the notebooks (light and dark variants in `docs/figures/`).
+The charts are drawn by `python -m quant_engine.charts.readme` with the same data, models and seeds as the notebooks (light and dark variants in `docs/figures/`).
 
 [Figure generation and provenance](docs/figure-style.md#reproducing-the-figures)
 
@@ -79,11 +79,12 @@ flowchart TD
 
 | Component | Source | Responsibility |
 | :--- | :--- | :--- |
-| Data and curves | [`data.py`](scripts/quant_engine/quant_engine/data.py), [`curves.py`](scripts/quant_engine/quant_engine/curves.py), [`term_structure.py`](scripts/quant_engine/quant_engine/term_structure.py) | Market data, discount curves and yield-curve estimation. |
-| Derivatives | [`black_scholes.py`](scripts/quant_engine/quant_engine/black_scholes.py), [`heston.py`](scripts/quant_engine/quant_engine/heston.py), [`forward_options.py`](scripts/quant_engine/quant_engine/forward_options.py), [`sabr.py`](scripts/quant_engine/quant_engine/sabr.py), [`hedging.py`](scripts/quant_engine/quant_engine/hedging.py) | Option valuation, interest-rate smiles and hedge simulation. |
-| Financial risk | [`garch.py`](scripts/quant_engine/quant_engine/garch.py), [`risk.py`](scripts/quant_engine/quant_engine/risk.py), [`irrbb.py`](scripts/quant_engine/quant_engine/irrbb.py), [`banking_book.py`](scripts/quant_engine/quant_engine/banking_book.py) | Volatility, market risk and banking-book interest-rate risk. |
+| Data | [`data/`](scripts/quant_engine/quant_engine/data) | One loader for each source (ECB, FRED) and synthetic stand-ins with the same functions. |
+| Derivatives | [`pricing/`](scripts/quant_engine/quant_engine/pricing) | Black-Scholes, Heston, SABR and forward options; the hedge of an option and the desk of the case study. |
+| Market risk | [`risk/`](scripts/quant_engine/quant_engine/risk) | GARCH volatility, value at risk and expected shortfall, backtests and regulatory capital. |
+| Interest rates | [`rates/`](scripts/quant_engine/quant_engine/rates) | Euro yield curves, Nelson-Siegel models and forecasts, interest-rate risk of a banking book. |
 | Numerical core | [C++ source](scripts/quant_engine/cpp/) | Numerical kernels and native bindings. |
-| Visualisation | [`figstyle.py`](scripts/quant_engine/quant_engine/figstyle.py), [`readme_figures.py`](scripts/quant_engine/quant_engine/readme_figures.py) | Figure styling and reproducible research outputs. |
+| Figures | [`charts/`](scripts/quant_engine/quant_engine/charts) | Style, shared elements, one module with the figures of each notebook, and the figures of this page. |
 | Validation suite | [Python tests](tests/quant_engine/), [C++ tests](scripts/quant_engine/cpp/tests/), [benchmarks](scripts/quant_engine/cpp/bench/) | Numerical and implementation checks, timings. |
 
 Implementation and installation details: [package documentation](scripts/quant_engine/README.md).
@@ -110,12 +111,19 @@ The notebooks are stored with the outputs of a full run on official data (Decemb
 
 ```text
 .
-├── scripts/quant_engine/   C++ engine (cpp/), Python package, build and dependency files
-├── notebooks/              case_studies/, derivatives_pricing/, risk_measurement/, r_crosschecks/ (R)
-├── tests/quant_engine/     validation suite (pytest)
-├── docs/                   figure guide, README charts, project README template and publishing workflow
-├── data/                   download cache (ignored by Git) and small examples
-└── outputs/                generated figures and tables (ignored by Git)
+├── notebooks/                   derivatives_pricing/, risk_measurement/, case_studies/, checks in R
+├── scripts/quant_engine/        package, C++ engine (cpp/), dependency files and documentation
+│   └── quant_engine/
+│       ├── data/                one loader for each source, synthetic data
+│       ├── pricing/             option models, delta hedging, the desk of the case study
+│       ├── risk/                GARCH volatility, risk measures, backtests, capital
+│       ├── rates/               yield curves, Nelson-Siegel models, banking book
+│       ├── charts/              style, one module with the figures of each notebook, README figures
+│       └── notebook.py          start of a notebook, timings
+├── tests/quant_engine/          one test file for each module
+├── docs/                        figure guide, project README template, publishing workflow
+├── data/                        download cache (ignored by Git) and small examples
+└── outputs/                     generated figures and tables (ignored by Git)
 ```
 
 ## Roadmap
@@ -125,6 +133,7 @@ Arbitrage-free Nelson-Siegel and shadow-rate term-structure models; behavioural 
 ## Conventions
 
 - Each project documents its purpose, inputs, outputs and exact run command, following the [project README template](docs/script-template.md).
+- Notebooks tell, modules compute: a cell takes one step, the calculations are in the module of the topic and the figures in the module of `charts/` with the name of the notebook.
 - Model assumptions, parameter values, calibration data, conventions and sources are stated explicitly.
 - Numerical methods are validated against closed-form solutions or published benchmarks, with justified tolerances.
 - Simulations use a fixed, documented random seed and report Monte Carlo standard errors.
@@ -133,7 +142,7 @@ Arbitrage-free Nelson-Siegel and shadow-rate term-structure models; behavioural 
 
 ## Development workflow
 
-Changes follow the [publishing workflow](docs/publishing.md). Every pull request runs the [CI workflow](.github/workflows/ci.yml): lint, the Python tests on Python 3.10-3.12, the C++ tests with GCC and Clang and under sanitizers, and every Python notebook offline on synthetic data. The [`CLAUDE.md`](CLAUDE.md) file provides project instructions for [Claude Code](https://claude.com/claude-code), so that AI-assisted contributions meet the same standards.
+Changes follow the [publishing workflow](docs/publishing.md). Every pull request runs the [CI workflow](.github/workflows/ci.yml): layout and lint of the code (`ruff.toml`), the Python tests on Python 3.10-3.12, the C++ tests with GCC and Clang and under sanitizers, and every Python notebook offline on synthetic data. The [`CLAUDE.md`](CLAUDE.md) file provides project instructions for [Claude Code](https://claude.com/claude-code), so that AI-assisted contributions meet the same standards.
 
 ## Disclaimer
 

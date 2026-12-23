@@ -1,4 +1,4 @@
-"""Independent checks for the European forward rate option formulas."""
+"""Prices of options on forward rates, against numerical integration and known limits."""
 
 import math
 
@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from scipy.integrate import quad
 
-from quant_engine.forward_options import bachelier_price, shifted_black76_price
+from quant_engine.pricing.forward_options import bachelier_price, shifted_black76_price
 
 
 def _expected_payoff(terminal, normal_boundary, strike, option_type):
@@ -42,14 +42,19 @@ def test_shifted_black_matches_lognormal_payoff_integration(option_type):
         strike,
         option_type,
     )
-    price = shifted_black76_price(forward, strike, expiry, vol, option_type, shift=shift, pv_factor=pv)
+    price = shifted_black76_price(
+        forward, strike, expiry, vol, option_type, shift=shift, pv_factor=pv
+    )
     assert price == pytest.approx(pv * payoff, rel=1e-11)
 
 
-@pytest.mark.parametrize("pricer,extra", [
-    (bachelier_price, {}),
-    (shifted_black76_price, {"shift": np.array([[0.02], [0.03]])}),
-])
+@pytest.mark.parametrize(
+    "pricer,extra",
+    [
+        (bachelier_price, {}),
+        (shifted_black76_price, {"shift": np.array([[0.02], [0.03]])}),
+    ],
+)
 def test_broadcast_payer_receiver_parity_and_deterministic_limit(pricer, extra):
     forward = np.array([[-0.01], [0.02]])
     strike = np.array([-0.01, 0.005, 0.03])
@@ -71,7 +76,8 @@ def test_shifted_black_matches_black_after_application_of_shift():
     np.testing.assert_allclose(
         shifted_black76_price(-0.014, [-0.016, -0.012, -0.002], 4.0, 0.35, shift=0.025),
         shifted_black76_price(0.011, [0.009, 0.013, 0.023], 4.0, 0.35),
-        rtol=1e-13, atol=0.0,
+        rtol=1e-13,
+        atol=0.0,
     )
 
 
@@ -81,10 +87,13 @@ def test_black_atm_premium_retains_precision_at_small_volatility():
     assert price == pytest.approx(rate * stddev / math.sqrt(2 * math.pi), rel=1e-15, abs=0.0)
 
 
-@pytest.mark.parametrize("pricer,vol,extra", [
-    (bachelier_price, 0.005, {}),
-    (shifted_black76_price, 0.27, {"shift": 0.025}),
-])
+@pytest.mark.parametrize(
+    "pricer,vol,extra",
+    [
+        (bachelier_price, 0.005, {}),
+        (shifted_black76_price, 0.27, {"shift": 0.025}),
+    ],
+)
 def test_constant_volatility_prices_decrease_convexly_in_strike(pricer, vol, extra):
     strikes = np.linspace(-0.01, 0.04, 51)
     prices = pricer(0.006, strikes, 1.5, vol, **extra)
@@ -93,14 +102,17 @@ def test_constant_volatility_prices_decrease_convexly_in_strike(pricer, vol, ext
 
 
 @pytest.mark.parametrize("pricer", [bachelier_price, shifted_black76_price])
-@pytest.mark.parametrize("override", [
-    {"forward": np.nan},
-    {"strike": np.inf},
-    {"expiry": -1.0},
-    {"volatility": -0.001},
-    {"pv_factor": -1.0},
-    {"option_type": "payer"},
-])
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"forward": np.nan},
+        {"strike": np.inf},
+        {"expiry": -1.0},
+        {"volatility": -0.001},
+        {"pv_factor": -1.0},
+        {"option_type": "payer"},
+    ],
+)
 def test_invalid_inputs_are_rejected(pricer, override):
     inputs = dict(forward=0.015, strike=0.02, expiry=1.0, volatility=0.02)
     inputs.update(override)

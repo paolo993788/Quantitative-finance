@@ -15,5 +15,5 @@ dependencies = [
     "pandas>=2.2",
 ]
 
-[tool.setuptools]
-packages = ["quant_engine"]
+[tool.setuptools.packages.find]
+include = ["quant_engine*"]
