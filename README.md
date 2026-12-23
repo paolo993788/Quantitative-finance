@@ -120,7 +120,7 @@ The notebooks are stored with the outputs of a full run on official data (Decemb
 │       ├── rates/               yield curves, Nelson-Siegel models, banking book
 │       ├── charts/              style, one module with the figures of each notebook, README figures
 │       └── notebook.py          start of a notebook, timings
-├── tests/quant_engine/          one test file for each module
+├── tests/quant_engine/          one test file for each module, in the same folders
 ├── docs/                        figure guide, project README template, publishing workflow
 ├── data/                        download cache (ignored by Git) and small examples
 └── outputs/                     generated figures and tables (ignored by Git)

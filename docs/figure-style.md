@@ -2,7 +2,7 @@
 
 <div align="justify">
 
-The figures in this repository follow a common publication style. The purpose is to make the numerical evidence readable without changing model assumptions, estimation procedures or results. The conventions are implemented in [`style.py`](../scripts/quant_engine/quant_engine/charts/style.py) and checked by [`test_style.py`](../tests/quant_engine/test_style.py).
+The figures in this repository follow a common publication style. The purpose is to make the numerical evidence readable without changing model assumptions, estimation procedures or results. The conventions are implemented in [`style.py`](../scripts/quant_engine/quant_engine/charts/style.py) and checked by [`test_style.py`](../tests/quant_engine/charts/test_style.py).
 
 Every figure is a function that receives the data and returns the figure, so the notebooks hold no drawing code:
 
