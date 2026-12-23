@@ -1,11 +1,18 @@
-"""C++-accelerated option pricing and market risk tools.
+"""Option pricing, volatility and interest-rate risk, with engines in C++.
 
-The compiled extension ``quant_engine._core`` contains the numerical engines
-(Black-Scholes, Crank-Nicolson finite differences, Heston Fourier and Monte
-Carlo pricing, hedging simulation, GARCH estimation and the Kalman filter of the
-dynamic Nelson-Siegel model). The Python modules provide reference
-implementations used for validation, data loaders for official sources,
-statistical backtests and the banking-book analysis.
+In reading order:
+
+- `data`: official loaders by source, and synthetic stand-ins with the same functions;
+- `pricing`: Black-Scholes, Heston, SABR and forward options, and the hedge of an option sale;
+- `risk`: GARCH volatility, value at risk and expected shortfall, backtests and capital;
+- `rates`: euro yield curves, Nelson-Siegel models and the interest-rate risk of a banking book;
+- `charts`: style, shared elements and one module with the figures of each notebook;
+- `notebook`: what every notebook does at the start, after a chart and after a table.
+
+The compiled extension `quant_engine._core` has the numerical engines: Black-Scholes, finite
+differences, Heston by Fourier integrals and Monte Carlo, the simulation of the hedge, GARCH models
+and the Kalman filter of the Nelson-Siegel model. The Python modules add reference implementations,
+used to validate them, and the analysis.
 """
 
 __version__ = "0.1.0"

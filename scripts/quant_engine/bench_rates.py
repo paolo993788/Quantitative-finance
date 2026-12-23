@@ -1,4 +1,8 @@
-"""Reproduce the rates batch and calibration timings from the repository root."""
+"""Timings of the vectorised interest rate functions, against one call for each value.
+
+python scripts/quant_engine/bench_rates.py                 # random yield curves, offline
+python scripts/quant_engine/bench_rates.py --official-eve  # yield curves of the ECB
+"""
 
 from __future__ import annotations
 
@@ -8,81 +12,81 @@ from timeit import repeat
 
 import numpy as np
 
-from quant_engine import data, irrbb, synthetic
-from quant_engine.banking_book import BankBook
-from quant_engine.curves import SvenssonCurve
-from quant_engine.forward_options import shifted_black76_price
-from quant_engine.sabr import SabrParameters, fit_sabr, sabr_implied_volatility
+from quant_engine import data
+from quant_engine.pricing.forward_options import shifted_black76_price
+from quant_engine.pricing.sabr import SabrParameters, fit_sabr, sabr_implied_volatility
+from quant_engine.rates import cashflows, irrbb
+from quant_engine.rates.banking_book import BankBook
+from quant_engine.rates.curves import SvenssonCurve
+
+FORWARD, EXPIRY, SHIFT, ANNUITY = -0.004, 3.0, 0.025, 4.7
+PARAMETERS = SabrParameters(alpha=0.034, beta=0.5, rho=-0.32, nu=0.65)
 
 
-def benchmark_eve(official: bool) -> None:
-    start, end = "2004-09-01", "2025-12-31"
-    if official:
-        history = data.load_ecb_svensson_parameters(start, end)
-    else:
-        history = synthetic.svensson_history(start, end)
-    monthly = history.resample("ME").last().dropna()
-    curve = SvenssonCurve.from_series(monthly.iloc[-1])
-    book, swaps, lag = BankBook(), [(25.0, 10), (-12.0, 5)], 12
+def milliseconds(function, number: int) -> float:
+    """Median duration of a call over five series of `number` calls."""
+    return 1e3 * median(repeat(function, number=number, repeat=5)) / number
 
-    def rowwise():
-        t, amounts = book.cashflows(curve.zero_rate, swaps)(None)
-        base = curve.zero_rate(t)
-        reference = irrbb.present_value(t, amounts, base)
-        rates = np.array([SvenssonCurve.from_series(row).zero_rate(t) for _, row in monthly.iterrows()])
-        shifts = rates[lag:] - rates[:-lag]
-        return np.array([
-            irrbb.present_value(t, amounts, np.maximum(base + shock, irrbb.eba_floor(t, base)))
-            - reference
-            for shock in shifts
-        ])
+
+def smile_and_prices() -> None:
+    """20,000 prices on a shifted SABR smile, and a calibration to 13 quotes."""
+    strikes = FORWARD + np.linspace(-0.012, 0.018, 20_000)
+    quoted = FORWARD + np.linspace(-0.012, 0.018, 13)
+    quotes = sabr_implied_volatility(FORWARD, quoted, EXPIRY, PARAMETERS, shift=SHIFT)
+
+    def price(strike):
+        volatility = sabr_implied_volatility(FORWARD, strike, EXPIRY, PARAMETERS, shift=SHIFT)
+        options = {"shift": SHIFT, "pv_factor": ANNUITY}
+        return shifted_black76_price(FORWARD, strike, EXPIRY, volatility, **options)
+
+    def one_by_one():
+        return [price(strike) for strike in strikes]
+
+    def calibrate():
+        return fit_sabr(FORWARD, quoted, EXPIRY, quotes, beta=PARAMETERS.beta, shift=SHIFT)
+
+    np.testing.assert_allclose(price(strikes), one_by_one(), rtol=0, atol=1e-14)
+    batch, scalar = milliseconds(lambda: price(strikes), 10), milliseconds(one_by_one, 1)
+    print(f"{strikes.size:,} shifted SABR + Black-76 prices:", end=" ")
+    print(f"batch {batch:.3f} ms, one call for each {scalar:.1f} ms")
+    fit, duration = calibrate(), milliseconds(calibrate, 10)
+    print(f"{len(quotes)} calibration quotes: {duration:.3f} ms, RMSE {fit.rmse:.3g}", end=", ")
+    print(f"{fit.nfev} residual evaluations")
+
+
+def historical_eve(official: bool) -> None:
+    """Changes in the economic value of the bank with every past move of the curve over a year."""
+    source = data if official else data.synthetic
+    history = source.svensson_parameters("2004-09-01", "2025-12-31").resample("ME").last().dropna()
+    curves = [SvenssonCurve.from_series(row) for _, row in history.iterrows()]
+    book, swaps, zero_rate = BankBook(), [(25.0, 10), (-12.0, 5)], curves[-1].zero_rate
+
+    def one_by_one():
+        times, amounts = book.cashflows(zero_rate, swaps)(None)
+        base = zero_rate(times)
+        value = cashflows.present_value(times, amounts, base)
+        rates = np.array([curve.zero_rate(times) for curve in curves])
+        shocked = [irrbb.shocked_rates(times, base, shock) for shock in rates[12:] - rates[:-12]]
+        return [cashflows.present_value(times, amounts, rate) - value for rate in shocked]
 
     def batch():
-        return book.historical_eve_changes(curve.zero_rate, monthly, months=lag, swaps=swaps).to_numpy()
+        return book.historical_eve_changes(zero_rate, history, months=12, swaps=swaps)
 
-    expected, actual = rowwise(), batch()
+    expected, actual = np.array(one_by_one()), batch().to_numpy()
     np.testing.assert_allclose(actual, expected, rtol=2e-13, atol=1e-11)
-    rowwise_ms = median(repeat(rowwise, number=5, repeat=5)) * 200
-    batch_ms = median(repeat(batch, number=5, repeat=5)) * 200
-    source = "ECB AAA curve" if official else "synthetic curve"
-    print(f"{actual.size} twelve-month EVE shocks ({source}): rowwise {rowwise_ms:.3f} ms, batch {batch_ms:.3f} ms")
-    print(f"Maximum absolute EVE difference: {np.max(np.abs(actual - expected)):.3g} in portfolio amount units")
+    print(
+        f"{actual.size} moves of the {'ECB' if official else 'synthetic'} curve in a year:", end=" "
+    )
+    print(f"batch {milliseconds(batch, 5):.3f} ms, one by one {milliseconds(one_by_one, 5):.3f} ms")
+    print(f"Largest difference in the change of value: {np.abs(actual - expected).max():.3g}")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--official-eve", action="store_true", help="use the ECB curve cache for the EVE benchmark")
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--official-eve", action="store_true", help="yield curves of the ECB")
     args = parser.parse_args()
-    forward, expiry, shift = -0.004, 3.0, 0.025
-    parameters = SabrParameters(0.034, 0.5, -0.32, 0.65)
-    strikes = forward + np.linspace(-0.012, 0.018, 20_000)
-    calibration_strikes = forward + np.linspace(-0.012, 0.018, 13)
-    quotes = sabr_implied_volatility(forward, calibration_strikes, expiry, parameters, shift=shift)
-
-    def batch():
-        volatility = sabr_implied_volatility(forward, strikes, expiry, parameters, shift=shift)
-        return shifted_black76_price(forward, strikes, expiry, volatility, shift=shift, pv_factor=4.7)
-
-    def scalar():
-        return [
-            shifted_black76_price(
-                forward, strike, expiry, sabr_implied_volatility(forward, strike, expiry, parameters, shift=shift),
-                shift=shift, pv_factor=4.7,
-            )
-            for strike in strikes
-        ]
-
-    def calibrate():
-        return fit_sabr(forward, calibration_strikes, expiry, quotes, beta=parameters.beta, shift=shift)
-
-    np.testing.assert_allclose(batch(), scalar(), rtol=0, atol=1e-14)
-    fit = calibrate()
-    batch_ms = median(repeat(batch, number=10, repeat=5)) * 100
-    scalar_ms = median(repeat(scalar, number=1, repeat=5)) * 1000
-    fit_ms = median(repeat(calibrate, number=10, repeat=5)) * 100
-    print(f"{strikes.size:,} shifted SABR + Black-76 PVs: batch {batch_ms:.3f} ms, scalar API loop {scalar_ms:.1f} ms")
-    print(f"{len(quotes)} calibration quotes: {fit_ms:.3f} ms, RMSE {fit.rmse:.3g}, {fit.nfev} residual evaluations")
-    benchmark_eve(args.official_eve)
+    smile_and_prices()
+    historical_eve(args.official_eve)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,16 @@
 
 <div align="justify">
 
-The figures in this repository follow a common publication style. The purpose is to make the numerical evidence readable without changing model assumptions, estimation procedures or results. The conventions are implemented in [`figstyle.py`](../scripts/quant_engine/quant_engine/figstyle.py) and checked by [`test_publication_style.py`](../tests/quant_engine/test_publication_style.py).
+The figures in this repository follow a common publication style. The purpose is to make the numerical evidence readable without changing model assumptions, estimation procedures or results. The conventions are implemented in [`style.py`](../scripts/quant_engine/quant_engine/charts/style.py) and checked by [`test_style.py`](../tests/quant_engine/charts/test_style.py).
+
+Every figure is a function that receives the data and returns the figure, so the notebooks hold no drawing code:
+
+| Module of `quant_engine.charts` | Content |
+| :--- | :--- |
+| [`style`](../scripts/quant_engine/quant_engine/charts/style.py) | Palette, numbers, labels, keys and layout |
+| [`elements`](../scripts/quant_engine/quant_engine/charts/elements.py) | Parts shared by several figures: zero line, axes of the relative errors |
+| `heston_pricing_and_calibration`, `fx_option_desk_hedging`, ... | The figures of the notebook with the same name |
+| [`readme`](../scripts/quant_engine/quant_engine/charts/readme.py) | The figures of the README, in a light and a dark variant |
 
 ## Editorial conventions
 
@@ -29,7 +38,7 @@ The charts of the notebooks follow the same order. `figure_headline()` sets the 
 
 ## Palette
 
-The categorical palette has five hues in a fixed order, never cycled. Each mode has its own steps (`THEMES` in `figstyle.py`):
+The categorical palette has five hues in a fixed order, never cycled. Each mode has its own steps (`THEMES` in `style.py`):
 
 | Slot | Light | Dark |
 | :--- | :--- | :--- |
@@ -53,8 +62,8 @@ The published PNGs use the regular and bold DejaVu Sans faces bundled with Matpl
 Run these commands from the repository root after installing the locked dependencies. The first regenerates the published figures from the official inputs. The second draws a private preview from simulated inputs; never replace published figures with synthetic ones.
 
 ```bash
-python -m quant_engine.readme_figures
-python -m quant_engine.readme_figures --synthetic --out outputs/figures-synthetic
+python -m quant_engine.charts.readme
+python -m quant_engine.charts.readme --synthetic --out outputs/figures-synthetic
 ```
 
 Set `RESEARCH_CHART_WIDTH_PX=3840` for a 4K raster export or `RESEARCH_CHART_SVG=1` to write SVGs as well, and use `--out` to keep these optional exports outside `docs/figures`. Text that would overflow the canvas raises a warning, but look at every chart at GitHub display size before publishing: the check does not cover labels inside the plots. Live source data can be revised. The fingerprints in [`figures/source-sha256.txt`](figures/source-sha256.txt) identify the input files used for this rendering.
